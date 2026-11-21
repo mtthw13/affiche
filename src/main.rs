@@ -36,6 +36,7 @@ fn snapshot(dir: &str) {
     let settle = |secs: f64| NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(secs));
     panel.show(&list, ui::Placement::Center, Some(1));
     settle(0.3);
+    println!("pointer moved since show (should be false): {}", panel.pointer_moved());
     panel.snapshot(&format!("{dir}/1-initial-highlight-1.png"));
     panel.set_highlight(Some(2));
     settle(0.5);

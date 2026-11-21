@@ -151,16 +151,21 @@ pub fn tile_clicked(kind: Kind, index: usize) {
     });
 }
 
-pub fn tile_hovered(kind: Kind, index: Option<usize>) {
+/// The pointer entered or moved inside tile `index`. Ignored unless it actually moved, so a
+/// panel appearing (or scrolling) under a still pointer keeps its keyboard/default selection.
+pub fn tile_hovered(kind: Kind, index: usize) {
     with(|c| match kind {
-        // The switcher keeps its selection when the pointer leaves a tile.
         Kind::Switcher => {
-            if let Some(i) = index {
-                c.machine.select(i);
-                c.switcher.set_highlight(Some(i));
+            if c.switcher.pointer_moved() {
+                c.machine.select(index);
+                c.switcher.set_highlight(Some(index));
             }
         }
-        Kind::Dock => c.dock.set_highlight(index),
+        Kind::Dock => {
+            if c.dock.pointer_moved() {
+                c.dock.set_highlight(Some(index));
+            }
+        }
     });
 }
 
@@ -196,7 +201,8 @@ impl Controller {
             return;
         }
         let item = ax_to_cocoa(hovered.frame, self.mtm);
-        self.dock.show(&list, Placement::NearDock(item), None);
+        // Start on the top-left tile (the app's frontmost window), like the switcher's default.
+        self.dock.show(&list, Placement::NearDock(item), Some(0));
         thumbs::refresh(list.iter().map(|w| w.id).collect(), thumbnail_ready);
         self.dock_windows = list;
         self.dock_app = Some(hovered.app_path);

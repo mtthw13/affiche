@@ -56,14 +56,17 @@ define_class!(
             true
         }
 
+        // Entering a tile, or moving within it, selects it. The controller ignores these
+        // unless the pointer really moved (a panel appearing or scrolling under a still
+        // pointer must not steal the selection). Leaving a tile keeps the selection.
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: Option<&NSEvent>) {
-            crate::controller::tile_hovered(*self.ivars(), Some(self.tag() as usize));
+            crate::controller::tile_hovered(*self.ivars(), self.tag() as usize);
         }
 
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: Option<&NSEvent>) {
-            crate::controller::tile_hovered(*self.ivars(), None);
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _event: Option<&NSEvent>) {
+            crate::controller::tile_hovered(*self.ivars(), self.tag() as usize);
         }
     }
 );
@@ -110,6 +113,8 @@ pub struct Panel {
     kind: Kind,
     tiles: Vec<Tile>,
     highlighted: Option<usize>,
+    /// Pointer position when last checked; hover only counts if it has changed since.
+    last_mouse: NSPoint,
 }
 
 impl Panel {
@@ -169,7 +174,7 @@ impl Panel {
             unsafe { msg_send![super(this), init] }
         };
 
-        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None }
+        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None, last_mouse: NSPoint::new(0.0, 0.0) }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -223,8 +228,17 @@ impl Panel {
         // Start at the top row (the grid isn't flipped, so the top is at max y).
         self.grid.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, grid_height - height), NSSize::new(width, height)));
         self.highlighted = None;
+        self.last_mouse = NSEvent::mouseLocation();
         self.set_highlight_now(highlight);
         self.panel.orderFrontRegardless();
+    }
+
+    /// True if the pointer has moved since the last call (or since the panel appeared).
+    pub fn pointer_moved(&mut self) -> bool {
+        let now = NSEvent::mouseLocation();
+        let moved = pointer_moved(self.last_mouse, now);
+        self.last_mouse = now;
+        moved
     }
 
     /// Move the selection highlight, fading between tiles.
@@ -350,6 +364,7 @@ impl Panel {
                 NSTrackingArea::alloc(),
                 bounds,
                 NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::MouseMoved
                     | NSTrackingAreaOptions::ActiveAlways
                     | NSTrackingAreaOptions::InVisibleRect,
                 Some(&button),
@@ -381,6 +396,11 @@ fn screen_for(placement: Placement, mtm: MainThreadMarker) -> Option<Retained<NS
         .iter()
         .find(|s| contains(s.frame(), point))
         .or_else(|| NSScreen::mainScreen(mtm))
+}
+
+/// Pure: did the pointer move enough to count as the user pointing at something?
+pub fn pointer_moved(before: NSPoint, now: NSPoint) -> bool {
+    (now.x - before.x).abs() >= 1.0 || (now.y - before.y).abs() >= 1.0
 }
 
 pub fn contains(r: NSRect, p: NSPoint) -> bool {
@@ -425,6 +445,14 @@ mod tests {
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
         NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    }
+
+    #[test]
+    fn still_pointer_is_not_a_move() {
+        let p = NSPoint::new(100.0, 100.0);
+        assert!(!pointer_moved(p, p));
+        assert!(!pointer_moved(p, NSPoint::new(100.4, 99.7)));
+        assert!(pointer_moved(p, NSPoint::new(103.0, 100.0)));
     }
 
     #[test]
