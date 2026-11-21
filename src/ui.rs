@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions,
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSButton,
     NSColor, NSControl, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode,
-    NSPanel, NSPopUpMenuWindowLevel, NSResponder, NSRunningApplication, NSScreen, NSTextField,
+    NSPanel, NSPopUpMenuWindowLevel, NSResponder, NSRunningApplication, NSScreen, NSScrollView, NSTextField,
     NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
@@ -23,6 +23,8 @@ const TILE_H: f64 = 176.0;
 const GAP: f64 = 8.0;
 const PAD: f64 = 14.0;
 const ICON: f64 = 18.0;
+/// At most this many rows are visible; further rows scroll.
+const MAX_ROWS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -100,6 +102,10 @@ pub struct Panel {
     mtm: MainThreadMarker,
     panel: Retained<NSPanel>,
     content: Retained<NSVisualEffectView>,
+    /// Scrolls the tile grid when there are more than `MAX_ROWS` rows.
+    scroll: Retained<NSScrollView>,
+    /// The scroll view's document view; tiles live here.
+    grid: Retained<NSView>,
     target: Retained<TileTarget>,
     kind: Kind,
     tiles: Vec<Tile>,
@@ -149,13 +155,21 @@ impl Panel {
         }
         panel.setContentView(Some(&content));
 
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        let grid = NSView::initWithFrame(NSView::alloc(mtm), rect);
+        scroll.setDocumentView(Some(&grid));
+        content.addSubview(&scroll);
+
         let target: Retained<TileTarget> = {
             let this = TileTarget::alloc(mtm).set_ivars(kind);
             // SAFETY: NSObject's designated initialiser.
             unsafe { msg_send![super(this), init] }
         };
 
-        Panel { mtm, panel, content, target, kind, tiles: Vec::new(), highlighted: None }
+        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -185,20 +199,29 @@ impl Panel {
         let cols = windows.len().clamp(1, max_cols);
         let rows = windows.len().div_ceil(cols).max(1);
         let width = 2.0 * PAD + cols as f64 * TILE_W + (cols - 1) as f64 * GAP;
-        let height = 2.0 * PAD + rows as f64 * TILE_H + (rows - 1) as f64 * GAP;
+        let rows_tall = |n: usize| 2.0 * PAD + n as f64 * TILE_H + (n - 1) as f64 * GAP;
+        // The grid holds every row; the panel shows at most MAX_ROWS (and never more than
+        // fits on screen) and scrolls the rest.
+        let grid_height = rows_tall(rows);
+        let fit_rows = (((visible.size.height * 0.92) - 2.0 * PAD + GAP) / (TILE_H + GAP)).floor().max(1.0) as usize;
+        let height = rows_tall(rows.min(MAX_ROWS).min(fit_rows));
 
         for (i, w) in windows.iter().enumerate() {
             let (row, col) = (i / cols, i % cols);
             let x = PAD + col as f64 * (TILE_W + GAP);
-            let y = height - PAD - (row + 1) as f64 * TILE_H - row as f64 * GAP;
+            let y = grid_height - PAD - (row + 1) as f64 * TILE_H - row as f64 * GAP;
             let tile = self.make_tile(i, w, NSRect::new(NSPoint::new(x, y), NSSize::new(TILE_W, TILE_H)));
-            self.content.addSubview(&tile.container);
+            self.grid.addSubview(&tile.container);
             self.tiles.push(tile);
         }
 
         let origin = position(placement, NSSize::new(width, height), screen.frame(), visible);
         self.panel.setFrame_display(NSRect::new(origin, NSSize::new(width, height)), true);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)));
+        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)));
+        self.grid.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, grid_height)));
+        // Start at the top row (the grid isn't flipped, so the top is at max y).
+        self.grid.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, grid_height - height), NSSize::new(width, height)));
         self.highlighted = None;
         self.set_highlight_now(highlight);
         self.panel.orderFrontRegardless();
@@ -220,6 +243,7 @@ impl Panel {
         }
         NSAnimationContext::endGrouping();
         self.highlighted = index;
+        self.reveal(index);
     }
 
     /// Debug aid: render the panel's contents to a PNG (works without Screen Recording,
@@ -244,6 +268,18 @@ impl Panel {
             tile.highlight.setAlphaValue(if Some(i) == index { 1.0 } else { 0.0 });
         }
         self.highlighted = index;
+        self.reveal(index);
+    }
+
+    /// Scroll so the tile at `index` is fully visible, with the grid padding around it.
+    fn reveal(&self, index: Option<usize>) {
+        let Some(tile) = index.and_then(|i| self.tiles.get(i)) else { return };
+        let f = tile.container.frame();
+        let padded = NSRect::new(
+            NSPoint::new(f.origin.x, f.origin.y - PAD),
+            NSSize::new(f.size.width, f.size.height + 2.0 * PAD),
+        );
+        self.grid.scrollRectToVisible(padded);
     }
 
     pub fn set_thumbnail(&self, window_id: u32, image: &NSImage) {
