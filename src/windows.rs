@@ -4,7 +4,7 @@
 //! - `list_windows()` talks to macOS (FFI, CoreFoundation types, reference counting).
 //! - `keep_window()` is *pure* Rust on plain data, so it can be unit-tested without a GUI.
 //!   Keeping OS calls at the edge and logic in the middle is the single most useful habit
-//!   for systems code — you'll reuse it for the Option-Tab state machine in stage 2.
+//!   for systems code — you'll reuse it for the Option-Tab state machine in hotkey.rs.
 
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
@@ -50,10 +50,12 @@ pub fn list_windows() -> Vec<WindowInfo> {
     // "compiler, trust me; I checked the docs".
     let array: CFRetained<CFArray<CFDictionary>> = unsafe { CFRetained::cast_unchecked(array) };
 
+    let own_pid = std::process::id() as i32;
     let mut out = Vec::new();
     for dict in array.iter() {
         if let Some(w) = read_window(&dict)
             && keep_window(&w)
+            && w.pid != own_pid
         {
             out.push(w);
         }

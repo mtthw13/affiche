@@ -106,6 +106,12 @@ pub fn run() {
     menu.addItem(&request);
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    for hint in ["⌥⇥  switch windows", "Hover a Dock icon for previews"] {
+        let line = item(mtm, hint, None, "");
+        line.setEnabled(false);
+        menu.addItem(&line);
+    }
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
     // No target: the message travels up the responder chain and NSApplication handles `terminate:`.
     menu.addItem(&item(mtm, "Quit Affiche", Some(sel!(terminate:)), "q"));
 
@@ -114,6 +120,8 @@ pub fn run() {
         button.setTitle(&NSString::from_str("◧"));
     }
     status_item.setMenu(Some(&menu));
+
+    crate::controller::start(mtm);
 
     // `controller`, `menu` and `status_item` are still in scope here, so they stay alive
     // while the event loop runs. If they were dropped, the menu-bar icon would vanish.

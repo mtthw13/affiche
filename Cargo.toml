@@ -4,9 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Every dependency is a binding to Apple's own frameworks (plus Apple's block/dispatch runtimes).
+block2 = "0.6"
+dispatch2 = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSStatusBar", "NSStatusItem", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSRunningApplication", "objc2-core-foundation"] }
-objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber", "CFBase", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGGeometry"] }
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
 objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+
+[profile.release]
+lto = true

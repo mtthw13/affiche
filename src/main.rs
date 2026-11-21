@@ -1,9 +1,16 @@
 //! Affiche — a privacy-first window switcher and Dock previewer for macOS.
-//! No network code. See README.md and LEARNING.md.
+//! No network code. See README.md.
 
 mod app;
+mod ax;
+mod controller;
+mod dock;
+mod eventtap;
+mod focus;
 mod hotkey;
 mod permissions;
+mod thumbs;
+mod ui;
 mod windows;
 
 fn main() {
