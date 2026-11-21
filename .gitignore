@@ -1,0 +1,8 @@
+target/
+.codex-harness/
+.DS_Store
+
+
+# Added by cargo
+
+/target
