@@ -14,13 +14,14 @@ web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks.
 ## Install
 
 ```bash
+./scripts/setup-signing.sh   # once: stable signature so permissions survive rebuilds
 ./scripts/make-app.sh
 open /Applications/Affiche.app
 ```
 
 Then click ◧ in the menu bar → **Request permissions…**, and tick Affiche under System Settings →
 Privacy & Security → **Device Control and Data Access** (formerly Accessibility) and **Screen & System Audio Recording**. Quit and reopen Affiche after granting
-that one. After a rebuild macOS may ask again (the app is signed locally, ad hoc).
+that one. You only need to do this once.
 
 | Permission | Why |
 |---|---|

@@ -17,4 +17,4 @@ bindings only. Written in Rust (objc2 crates).
 
 ## Notes
 - cargo lives in `~/.cargo/bin`, which isn't on the default PATH of agent shells.
-- `scripts/make-app.sh` builds, ad-hoc signs and installs the app. Rebuilds can reset permissions.
+- `scripts/make-app.sh` builds, ad-hoc signs and installs the app. It signs with the local "Affiche Local Signing" certificate (scripts/setup-signing.sh), so permissions survive rebuilds.

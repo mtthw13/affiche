@@ -1,8 +1,7 @@
 #!/bin/sh
 # Build Affiche.app (release) and install it to /Applications.
-# Signed ad hoc (locally, no Apple account). macOS ties the Accessibility / Screen Recording
-# grants to the signature, so after a rebuild you may need to re-tick Affiche in
-# System Settings → Privacy & Security.
+# Signed with a local certificate (scripts/setup-signing.sh, run once) so macOS keeps the
+# privacy permissions across rebuilds.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -29,7 +28,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - --identifier local.affiche "$APP"
+# Sign with the stable local certificate if it exists (see setup-signing.sh), so macOS keeps
+# the permissions across rebuilds. Otherwise fall back to ad hoc, which loses them each build.
+KC="$HOME/Library/Keychains/affiche-signing.keychain-db"
+if security find-certificate -c "Affiche Local Signing" "$KC" >/dev/null 2>&1; then
+  security unlock-keychain -p affiche-local "$KC"
+  codesign --force --sign "Affiche Local Signing" --keychain "$KC" --identifier local.affiche "$APP"
+else
+  echo "warning: no stable signing identity; run scripts/setup-signing.sh once so permissions survive rebuilds"
+  codesign --force --sign - --identifier local.affiche "$APP"
+fi
 
 pkill -x Affiche 2>/dev/null || true
 rm -rf "/Applications/Affiche.app"
