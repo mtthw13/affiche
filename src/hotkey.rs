@@ -56,6 +56,13 @@ impl SwitcherState {
         self.state = State::Idle;
     }
 
+    /// Move the selection to `index` (the pointer hovered a tile) if the switcher is open.
+    pub fn select(&mut self, index: usize) {
+        if let State::Showing { .. } = self.state {
+            self.state = State::Showing { index };
+        }
+    }
+
     /// Feed one key event in; get back what the UI should do.
     pub fn on_event(&mut self, ev: KeyEvent, window_count: usize) -> Action {
         use KeyEvent::*;

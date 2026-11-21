@@ -18,7 +18,31 @@ fn main() {
         print_windows();
         return;
     }
+    if let Some(i) = std::env::args().position(|a| a == "--snapshot") {
+        let dir = std::env::args().nth(i + 1).unwrap_or_else(|| ".".into());
+        snapshot(&dir);
+        return;
+    }
     app::run();
+}
+
+/// Debug aid: draw the tile panel in a few highlight states to PNG files in `dir`.
+fn snapshot(dir: &str) {
+    use objc2_foundation::{NSDate, NSRunLoop};
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    let _app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let list: Vec<_> = windows::list_windows().into_iter().take(3).collect();
+    let mut panel = ui::Panel::new(mtm, ui::Kind::Dock);
+    let settle = |secs: f64| NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(secs));
+    panel.show(&list, ui::Placement::Center, Some(1));
+    settle(0.3);
+    panel.snapshot(&format!("{dir}/1-initial-highlight-1.png"));
+    panel.set_highlight(Some(2));
+    settle(0.5);
+    panel.snapshot(&format!("{dir}/2-moved-to-2.png"));
+    panel.set_highlight(None);
+    settle(0.5);
+    panel.snapshot(&format!("{dir}/3-none.png"));
 }
 
 fn print_windows() {

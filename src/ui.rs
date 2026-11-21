@@ -5,12 +5,13 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSBox, NSBoxType, NSButton,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSButton,
     NSColor, NSControl, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode,
     NSPanel, NSPopUpMenuWindowLevel, NSResponder, NSRunningApplication, NSScreen, NSTextField,
-    NSTitlePosition, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -39,10 +40,11 @@ pub enum Placement {
 }
 
 define_class!(
-    // SAFETY: NSButton has no special subclassing requirements; we add no ivars.
+    // SAFETY: NSButton has no special subclassing requirements; ivars are plain Copy data.
     #[unsafe(super(NSButton, NSControl, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AfficheTileButton"]
+    #[ivars = Kind]
     struct TileButton;
 
     impl TileButton {
@@ -50,6 +52,16 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             true
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: Option<&NSEvent>) {
+            crate::controller::tile_hovered(*self.ivars(), Some(self.tag() as usize));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: Option<&NSEvent>) {
+            crate::controller::tile_hovered(*self.ivars(), None);
         }
     }
 );
@@ -77,7 +89,10 @@ define_class!(
 
 struct Tile {
     window_id: u32,
-    background: Retained<NSBox>,
+    /// Holds everything in the tile; removed from the panel when the tile goes away.
+    container: Retained<NSView>,
+    /// Accent-coloured rounded rect behind the tile; faded in and out to show selection.
+    highlight: Retained<NSView>,
     thumb: Retained<NSImageView>,
 }
 
@@ -86,7 +101,9 @@ pub struct Panel {
     panel: Retained<NSPanel>,
     content: Retained<NSVisualEffectView>,
     target: Retained<TileTarget>,
+    kind: Kind,
     tiles: Vec<Tile>,
+    highlighted: Option<usize>,
 }
 
 impl Panel {
@@ -138,7 +155,7 @@ impl Panel {
             unsafe { msg_send![super(this), init] }
         };
 
-        Panel { mtm, panel, content, target, tiles: Vec::new() }
+        Panel { mtm, panel, content, target, kind, tiles: Vec::new(), highlighted: None }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -152,14 +169,14 @@ impl Panel {
     pub fn hide(&mut self) {
         self.panel.orderOut(None);
         for tile in self.tiles.drain(..) {
-            tile.background.removeFromSuperview();
+            tile.container.removeFromSuperview();
         }
     }
 
     /// Rebuild the tiles for `windows` and show the panel.
     pub fn show(&mut self, windows: &[WindowInfo], placement: Placement, highlight: Option<usize>) {
         for tile in self.tiles.drain(..) {
-            tile.background.removeFromSuperview();
+            tile.container.removeFromSuperview();
         }
         let Some(screen) = screen_for(placement, self.mtm) else { return };
         let visible = screen.visibleFrame();
@@ -175,26 +192,58 @@ impl Panel {
             let x = PAD + col as f64 * (TILE_W + GAP);
             let y = height - PAD - (row + 1) as f64 * TILE_H - row as f64 * GAP;
             let tile = self.make_tile(i, w, NSRect::new(NSPoint::new(x, y), NSSize::new(TILE_W, TILE_H)));
-            self.content.addSubview(&tile.background);
+            self.content.addSubview(&tile.container);
             self.tiles.push(tile);
         }
 
         let origin = position(placement, NSSize::new(width, height), screen.frame(), visible);
         self.panel.setFrame_display(NSRect::new(origin, NSSize::new(width, height)), true);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)));
-        self.set_highlight(highlight);
+        self.highlighted = None;
+        self.set_highlight_now(highlight);
         self.panel.orderFrontRegardless();
     }
 
-    pub fn set_highlight(&self, index: Option<usize>) {
-        for (i, tile) in self.tiles.iter().enumerate() {
-            let color = if Some(i) == index {
-                NSColor::controlAccentColor().colorWithAlphaComponent(0.55)
-            } else {
-                NSColor::clearColor()
-            };
-            tile.background.setFillColor(&color);
+    /// Move the selection highlight, fading between tiles.
+    pub fn set_highlight(&mut self, index: Option<usize>) {
+        if index == self.highlighted {
+            return;
         }
+        NSAnimationContext::beginGrouping();
+        let ctx = NSAnimationContext::currentContext();
+        ctx.setDuration(0.12);
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let target = if Some(i) == index { 1.0 } else { 0.0 };
+            if tile.highlight.alphaValue() != target {
+                tile.highlight.animator().setAlphaValue(target);
+            }
+        }
+        NSAnimationContext::endGrouping();
+        self.highlighted = index;
+    }
+
+    /// Debug aid: render the panel's contents to a PNG (works without Screen Recording,
+    /// because it draws our own views rather than capturing the screen).
+    pub fn snapshot(&self, path: &str) {
+        let view: &NSView = &self.content;
+        let bounds = view.bounds();
+        let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        // SAFETY: PNG with no extra properties is always valid.
+        let data = unsafe {
+            rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new())
+        };
+        if let Some(data) = data {
+            data.writeToFile_atomically(&NSString::from_str(path), true);
+        }
+    }
+
+    /// Set the highlight without animating (used when the panel first appears).
+    fn set_highlight_now(&mut self, index: Option<usize>) {
+        for (i, tile) in self.tiles.iter().enumerate() {
+            tile.highlight.setAlphaValue(if Some(i) == index { 1.0 } else { 0.0 });
+        }
+        self.highlighted = index;
     }
 
     pub fn set_thumbnail(&self, window_id: u32, image: &NSImage) {
@@ -207,15 +256,21 @@ impl Panel {
         let mtm = self.mtm;
         let size = frame.size;
 
-        let background = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-        background.setBoxType(NSBoxType::Custom);
-        background.setTitlePosition(NSTitlePosition::NoTitle);
-        background.setBorderWidth(0.0);
-        background.setCornerRadius(10.0);
-        background.setContentViewMargins(NSSize::new(0.0, 0.0));
-        background.setFillColor(&NSColor::clearColor());
-        let inner = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), size));
-        background.setContentView(Some(&inner));
+        let inner = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        // A layer-backed view with a coloured, rounded layer. (An NSBox doesn't redraw when its
+        // alpha goes from 0 to 1, so the highlight never appeared.)
+        let highlight = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), size));
+        highlight.setWantsLayer(true);
+        if let Some(layer) = highlight.layer() {
+            let color = NSColor::controlAccentColor().colorWithAlphaComponent(0.55).CGColor();
+            // SAFETY: standard CALayer properties; the layer retains the colour.
+            unsafe {
+                let _: () = msg_send![&*layer, setBackgroundColor: &*color];
+                let _: () = msg_send![&*layer, setCornerRadius: 10.0f64];
+            }
+        }
+        highlight.setAlphaValue(0.0);
+        inner.addSubview(&highlight);
 
         let app_icon = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid).and_then(|a| a.icon());
 
@@ -246,10 +301,26 @@ impl Panel {
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         inner.addSubview(&label);
 
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), size);
         let button: Retained<TileButton> = {
+            let this = TileButton::alloc(mtm).set_ivars(self.kind);
             // SAFETY: NSButton's designated initialiser.
-            unsafe { msg_send![TileButton::alloc(mtm), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)] }
+            unsafe { msg_send![super(this), initWithFrame: bounds] }
         };
+        // Report the pointer entering/leaving the tile, even though our panel is never key.
+        // SAFETY: the owner (the button) holds the tracking area, so it outlives it.
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                bounds,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&button),
+                None,
+            )
+        };
+        button.addTrackingArea(&tracking);
         button.setTransparent(true);
         button.setTag(index as isize);
         // SAFETY: the target outlives the button (both owned by this Panel), and the
@@ -260,7 +331,7 @@ impl Panel {
         }
         inner.addSubview(&button);
 
-        Tile { window_id: w.id, background, thumb }
+        Tile { window_id: w.id, container: inner, highlight, thumb }
     }
 }
 

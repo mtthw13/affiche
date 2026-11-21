@@ -11,7 +11,7 @@ bindings only. Written in Rust (objc2 crates).
 
 ## Status
 - Both features are implemented. Build, clippy (`-D warnings`) and 21 tests pass.
-- Not yet checked by eye: needs Accessibility + Screen Recording granted to `~/Applications/Affiche.app`
+- Not yet checked by eye: needs Device Control and Data Access (Accessibility) + Screen & System Audio Recording granted to `/Applications/Affiche.app`
   on the Mac Mini, then real use of Option-Tab and Dock hovering.
 - Limits: current Space only, no minimised windows, no settings.
 

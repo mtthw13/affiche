@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Affiche.app (release) and install it to ~/Applications.
+# Build Affiche.app (release) and install it to /Applications.
 # Signed ad hoc (locally, no Apple account). macOS ties the Accessibility / Screen Recording
 # grants to the signature, so after a rebuild you may need to re-tick Affiche in
 # System Settings → Privacy & Security.
@@ -31,8 +31,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - --identifier local.affiche "$APP"
 
-mkdir -p "$HOME/Applications"
 pkill -x Affiche 2>/dev/null || true
-rm -rf "$HOME/Applications/Affiche.app"
-cp -R "$APP" "$HOME/Applications/"
-echo "Installed: $HOME/Applications/Affiche.app"
+rm -rf "/Applications/Affiche.app"
+cp -R "$APP" "/Applications/"
+echo "Installed: /Applications/Affiche.app"

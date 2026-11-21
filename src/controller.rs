@@ -151,6 +151,19 @@ pub fn tile_clicked(kind: Kind, index: usize) {
     });
 }
 
+pub fn tile_hovered(kind: Kind, index: Option<usize>) {
+    with(|c| match kind {
+        // The switcher keeps its selection when the pointer leaves a tile.
+        Kind::Switcher => {
+            if let Some(i) = index {
+                c.machine.select(i);
+                c.switcher.set_highlight(Some(i));
+            }
+        }
+        Kind::Dock => c.dock.set_highlight(index),
+    });
+}
+
 fn thumbnail_ready(id: u32, image: &NSImage) {
     with(|c| {
         c.switcher.set_thumbnail(id, image);

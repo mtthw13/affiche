@@ -15,17 +15,17 @@ web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks.
 
 ```bash
 ./scripts/make-app.sh
-open ~/Applications/Affiche.app
+open /Applications/Affiche.app
 ```
 
 Then click ◧ in the menu bar → **Request permissions…**, and tick Affiche under System Settings →
-Privacy & Security → **Accessibility** and **Screen Recording**. Quit and reopen Affiche after granting
-Screen Recording. After a rebuild macOS may ask again (the app is signed locally, ad hoc).
+Privacy & Security → **Device Control and Data Access** (formerly Accessibility) and **Screen & System Audio Recording**. Quit and reopen Affiche after granting
+that one. After a rebuild macOS may ask again (the app is signed locally, ad hoc).
 
 | Permission | Why |
 |---|---|
-| Accessibility | To see Option-Tab key presses, to see which Dock icon the pointer is over, and to focus windows |
-| Screen Recording | To read window titles and capture window thumbnails |
+| Device Control and Data Access (Accessibility) | To see Option-Tab key presses, to see which Dock icon the pointer is over, and to focus windows |
+| Screen & System Audio Recording | To read window titles and capture window thumbnails |
 
 ## Known limits
 
