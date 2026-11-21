@@ -59,10 +59,10 @@ fn status_line(name: &str, granted: bool) -> Retained<NSString> {
 
 fn refresh_status_lines(menu: &NSMenu) {
     if let Some(item) = menu.itemWithTag(TAG_ACCESSIBILITY) {
-        item.setTitle(&status_line("Accessibility", permissions::accessibility_granted()));
+        item.setTitle(&status_line("Device Control and Data Access", permissions::accessibility_granted()));
     }
     if let Some(item) = menu.itemWithTag(TAG_SCREEN) {
-        item.setTitle(&status_line("Screen Recording", permissions::screen_recording_granted()));
+        item.setTitle(&status_line("Screen & System Audio Recording", permissions::screen_recording_granted()));
     }
 }
 
@@ -100,7 +100,7 @@ pub fn run() {
     }
     refresh_status_lines(&menu);
 
-    let request = item(mtm, "Request permissions…", Some(sel!(requestPermissions:)), "");
+    let request = item(mtm, "Grant permissions…", Some(sel!(requestPermissions:)), "");
     // SAFETY: `controller` lives until `app.run()` returns (i.e. for the app's lifetime).
     unsafe { request.setTarget(Some(&controller)) };
     menu.addItem(&request);

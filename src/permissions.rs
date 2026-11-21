@@ -33,4 +33,16 @@ pub fn request() {
     if !screen_recording_granted() {
         CGRequestScreenCaptureAccess();
     }
+    // Open the settings page for whichever one is still missing, so it's one click away.
+    let pane = if !accessibility_granted() {
+        Some("Privacy_Accessibility")
+    } else if !screen_recording_granted() {
+        Some("Privacy_ScreenCapture")
+    } else {
+        None
+    };
+    if let Some(pane) = pane {
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    }
 }
