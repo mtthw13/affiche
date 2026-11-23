@@ -7,7 +7,10 @@
 //!   - Option on its own does nothing.
 //!   - Option held + Tab opens the switcher with the SECOND window selected (index 1),
 //!     because the first is the one you're already in. With one window, select 0.
-//!   - Each further Tab moves forward; Shift-Tab moves back. Both wrap around.
+//!   - Option held + ` opens it the same way; the controller lists only the front app's windows.
+//!   - Each further Tab (or `) moves forward; Shift-Tab (Shift-`) moves back. Both wrap around.
+//!   - Left/Right move one tile and wrap; Up/Down move one row and stop at the edges.
+//!   - Return focuses the selection straight away.
 //!   - Releasing Option while showing → `Activate(index)` and back to Idle.
 //!   - Escape while showing → `Cancel` and back to Idle (nothing is focused).
 //!   - Tab without Option held does nothing (it's a normal Tab for the focused app).
@@ -19,7 +22,27 @@ pub enum KeyEvent {
     OptionUp,
     Tab,
     ShiftTab,
+    /// The key above Tab (`), for the front app's windows.
+    Grave,
+    ShiftGrave,
+    Left,
+    Right,
+    Up,
+    Down,
+    Return,
     Escape,
+}
+
+impl KeyEvent {
+    /// Keys that open the switcher when Option is held.
+    pub fn opens(self) -> bool {
+        matches!(self, KeyEvent::Tab | KeyEvent::ShiftTab | KeyEvent::Grave | KeyEvent::ShiftGrave)
+    }
+
+    /// Opens the front-app-only switcher.
+    pub fn is_grave(self) -> bool {
+        matches!(self, KeyEvent::Grave | KeyEvent::ShiftGrave)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +86,9 @@ impl SwitcherState {
         }
     }
 
-    /// Feed one key event in; get back what the UI should do.
-    pub fn on_event(&mut self, ev: KeyEvent, window_count: usize) -> Action {
+    /// Feed one key event in; get back what the UI should do. `cols` is the number of tiles
+    /// per row in the panel (for Up/Down).
+    pub fn on_event(&mut self, ev: KeyEvent, window_count: usize, cols: usize) -> Action {
         use KeyEvent::*;
         match (self.state, ev) {
             (_, OptionDown) => {
@@ -80,7 +104,7 @@ impl SwitcherState {
                 self.option_held = false;
                 Action::None
             }
-            (State::Idle, Tab | ShiftTab) => {
+            (State::Idle, Tab | ShiftTab | Grave | ShiftGrave) => {
                 if !self.option_held || window_count == 0 {
                     return Action::None;
                 }
@@ -88,25 +112,34 @@ impl SwitcherState {
                 self.state = State::Showing { index };
                 Action::Highlight(index)
             }
-            (State::Showing { index }, Tab | ShiftTab) => {
+            (State::Showing { index }, Tab | ShiftTab | Grave | ShiftGrave | Left | Right | Up | Down) => {
                 if window_count == 0 {
                     self.state = State::Idle;
                     return Action::Cancel;
                 }
-                let index = index.min(window_count - 1);
-                let index = if ev == Tab {
-                    (index + 1) % window_count
-                } else {
-                    (index + window_count - 1) % window_count
+                let n = window_count;
+                let cols = cols.max(1);
+                let index = index.min(n - 1);
+                let index = match ev {
+                    Tab | Grave | Right => (index + 1) % n,
+                    ShiftTab | ShiftGrave | Left => (index + n - 1) % n,
+                    Up => index.checked_sub(cols).unwrap_or(index),
+                    // Down from a full row onto a shorter last row lands on its last tile.
+                    _ if index / cols < (n - 1) / cols => (index + cols).min(n - 1),
+                    _ => index,
                 };
                 self.state = State::Showing { index };
                 Action::Highlight(index)
+            }
+            (State::Showing { index }, Return) => {
+                self.state = State::Idle;
+                Action::Activate(index.min(window_count.saturating_sub(1)))
             }
             (State::Showing { .. }, Escape) => {
                 self.state = State::Idle;
                 Action::Cancel
             }
-            (State::Idle, Escape) => Action::None,
+            (State::Idle, Left | Right | Up | Down | Return | Escape) => Action::None,
         }
     }
 }
@@ -119,7 +152,7 @@ mod tests {
     fn feed(s: &mut SwitcherState, events: &[KeyEvent], n: usize) -> Action {
         let mut last = Action::None;
         for &e in events {
-            last = s.on_event(e, n);
+            last = s.on_event(e, n, n);
         }
         last
     }
@@ -127,7 +160,7 @@ mod tests {
     #[test]
     fn option_alone_does_nothing() {
         let mut s = SwitcherState::new();
-        assert_eq!(s.on_event(OptionDown, 3), Action::None);
+        assert_eq!(s.on_event(OptionDown, 3, 3), Action::None);
         assert_eq!(s.state, State::Idle);
     }
 
@@ -148,14 +181,14 @@ mod tests {
     fn tab_moves_forward_and_wraps() {
         let mut s = SwitcherState::new();
         assert_eq!(feed(&mut s, &[OptionDown, Tab, Tab], 3), Action::Highlight(2));
-        assert_eq!(s.on_event(Tab, 3), Action::Highlight(0));
+        assert_eq!(s.on_event(Tab, 3, 3), Action::Highlight(0));
     }
 
     #[test]
     fn shift_tab_moves_back_and_wraps() {
         let mut s = SwitcherState::new();
         assert_eq!(feed(&mut s, &[OptionDown, Tab, ShiftTab], 3), Action::Highlight(0));
-        assert_eq!(s.on_event(ShiftTab, 3), Action::Highlight(2));
+        assert_eq!(s.on_event(ShiftTab, 3, 3), Action::Highlight(2));
     }
 
     #[test]
@@ -171,13 +204,13 @@ mod tests {
         assert_eq!(feed(&mut s, &[OptionDown, Tab, Escape], 3), Action::Cancel);
         assert_eq!(s.state, State::Idle);
         // Releasing Option afterwards must not activate anything.
-        assert_eq!(s.on_event(OptionUp, 3), Action::None);
+        assert_eq!(s.on_event(OptionUp, 3, 3), Action::None);
     }
 
     #[test]
     fn tab_without_option_is_ignored() {
         let mut s = SwitcherState::new();
-        assert_eq!(s.on_event(Tab, 3), Action::None);
+        assert_eq!(s.on_event(Tab, 3, 3), Action::None);
         assert_eq!(s.state, State::Idle);
     }
 
@@ -192,7 +225,7 @@ mod tests {
     fn window_count_shrinking_while_open_stays_in_range() {
         let mut s = SwitcherState::new();
         assert_eq!(feed(&mut s, &[OptionDown, Tab, Tab], 5), Action::Highlight(2));
-        assert_eq!(s.on_event(Tab, 2), Action::Highlight(0));
+        assert_eq!(s.on_event(Tab, 2, 2), Action::Highlight(0));
     }
 
     #[test]
@@ -200,6 +233,52 @@ mod tests {
         let mut s = SwitcherState::new();
         assert_eq!(feed(&mut s, &[OptionDown, Tab, OptionDown], 3), Action::None);
         assert_eq!(s.state, State::Showing { index: 1 });
+    }
+
+    #[test]
+    fn grave_opens_and_moves_like_tab() {
+        let mut s = SwitcherState::new();
+        assert_eq!(feed(&mut s, &[OptionDown, Grave], 3), Action::Highlight(1));
+        assert_eq!(s.on_event(Grave, 3, 3), Action::Highlight(2));
+        assert_eq!(s.on_event(ShiftGrave, 3, 3), Action::Highlight(1));
+    }
+
+    #[test]
+    fn left_right_wrap() {
+        let mut s = SwitcherState::new();
+        feed(&mut s, &[OptionDown, Tab], 3);
+        assert_eq!(s.on_event(Right, 3, 3), Action::Highlight(2));
+        assert_eq!(s.on_event(Right, 3, 3), Action::Highlight(0));
+        assert_eq!(s.on_event(Left, 3, 3), Action::Highlight(2));
+    }
+
+    #[test]
+    fn up_down_move_by_row_and_stop_at_edges() {
+        // 7 windows in rows of 3:  0 1 2 / 3 4 5 / 6
+        let mut s = SwitcherState::new();
+        feed(&mut s, &[OptionDown, Tab], 7); // index 1
+        assert_eq!(s.on_event(Up, 7, 3), Action::Highlight(1));
+        assert_eq!(s.on_event(Down, 7, 3), Action::Highlight(4));
+        assert_eq!(s.on_event(Down, 7, 3), Action::Highlight(6));
+        assert_eq!(s.on_event(Down, 7, 3), Action::Highlight(6));
+        assert_eq!(s.on_event(Up, 7, 3), Action::Highlight(3));
+    }
+
+    #[test]
+    fn return_activates_and_release_then_does_nothing() {
+        let mut s = SwitcherState::new();
+        assert_eq!(feed(&mut s, &[OptionDown, Tab, Tab, Return], 3), Action::Activate(2));
+        assert_eq!(s.state, State::Idle);
+        assert_eq!(s.on_event(OptionUp, 3, 3), Action::None);
+    }
+
+    #[test]
+    fn arrows_and_return_do_nothing_when_closed() {
+        let mut s = SwitcherState::new();
+        for ev in [Left, Right, Up, Down, Return] {
+            assert_eq!(feed(&mut s, &[OptionDown, ev], 3), Action::None);
+        }
+        assert_eq!(s.state, State::Idle);
     }
 
     #[test]

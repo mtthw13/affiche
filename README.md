@@ -2,11 +2,19 @@
 
 A small macOS menu-bar app, written in Rust, that does two jobs:
 
-- **Option-Tab window switcher:** hold ⌥ and press Tab to get a panel of window thumbnails.
-  Tab moves forward, Shift-Tab back, releasing ⌥ switches, Esc cancels. You can also click a tile.
+- **Option-Tab window switcher:** hold ⌥ and press Tab to get a panel of window thumbnails from
+  every Space, most recently used first; minimized windows and hidden apps' windows come last, dimmed.
+  Tab or → moves forward, Shift-Tab or ← back, ↑ ↓ move a row; releasing ⌥ or pressing Return
+  switches, Esc cancels. You can also click a tile. ⌥\` does the same for the front app's windows only.
 - **Dock previews:** rest the pointer on a Dock icon to see that app's windows; click one to focus it.
+- **Window snapping:** ⌃⌥← and ⌃⌥→ put the focused window in the left or right half of its screen;
+  press again for a wide (80%) layout on that side. ⌃⌥↩ maximizes. Dragging a window to the left,
+  right or top edge of a screen shows where it will land and snaps it on release.
+- **Overlapping pair:** ⌃⌥O gives the front window and the one you used before it 80% of the screen
+  each, from opposite edges. They overlap in the middle and each keeps a strip the other never
+  covers, so one click switches between them.
 
-It replaces AltTab and DockDoor.
+It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 
 **Privacy stance:** Affiche contains no network code: no auto-updater, crash reporter, telemetry or
 web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks. You build it yourself.
@@ -30,8 +38,10 @@ that one. You only need to do this once.
 
 ## Known limits
 
-- Shows windows on the current Space only; minimised windows are not listed.
-- No settings yet (shortcut, tile size and theme are fixed).
+- No settings window by design (shortcut, tile size and theme are fixed). The menu has
+  Open at Login (on by default) and About.
+- Windows on other Spaces are found through private window-server calls (the same ones AltTab
+  uses); if a future macOS removes them, Affiche falls back to the current Space.
 
 ## Code map
 
@@ -39,16 +49,25 @@ that one. You only need to do this once.
 |---|---|
 | `src/hotkey.rs` | Option-Tab state machine (pure Rust, unit-tested) |
 | `src/eventtap.rs` | System-wide key tap that feeds the state machine |
-| `src/windows.rs` | Lists real windows, front to back |
+| `src/windows.rs` | Lists real windows on every Space, incl. minimized and hidden |
+| `src/skylight.rs` | Private window-server calls: Spaces, other-Space windows, focusing |
+| `src/recency.rs` | Most-recently-used window order |
 | `src/thumbs.rs` | Window thumbnails via ScreenCaptureKit, cached |
 | `src/ui.rs` | The floating panel of tiles, shared by both features |
+| `src/layout.rs` | Snapping maths: halves, wide, edge zones (pure, unit-tested) |
+| `src/snap.rs` | Moves windows for the snapping shortcuts and edge drags |
 | `src/dock.rs` | Detects the hovered Dock icon via Accessibility |
 | `src/focus.rs` | Raises and focuses a chosen window |
 | `src/controller.rs` | Wires inputs to the panels |
-| `src/app.rs` | Menu-bar item and menu |
+| `src/app.rs` | Menu-bar item and menu, About panel |
+| `src/login.rs` | Open at Login (SMAppService) |
 
 ```bash
 cargo run -- --list-windows   # print every real window, then exit
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).

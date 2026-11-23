@@ -1,6 +1,7 @@
 //! The floating panel of window tiles, shared by the Option-Tab switcher and the Dock preview.
 //!
-//! Each tile: thumbnail (or app icon until the thumbnail arrives), small app icon, title.
+//! Each tile: small app icon and title along the top, thumbnail (or app icon until the
+//! thumbnail arrives) below.
 //! A transparent button over the tile makes it clickable; its tag is the tile index.
 
 use objc2::rc::Retained;
@@ -16,13 +17,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use crate::windows::WindowInfo;
+use crate::windows::{WindowInfo, WindowState};
 
 const TILE_W: f64 = 230.0;
 const TILE_H: f64 = 176.0;
 const GAP: f64 = 8.0;
 const PAD: f64 = 14.0;
-const ICON: f64 = 18.0;
+const ICON: f64 = 22.5;
+/// Opacity of a minimized or hidden window's thumbnail.
+const DIMMED: f64 = 0.45;
 /// At most this many rows are visible; further rows scroll.
 const MAX_ROWS: usize = 4;
 
@@ -115,6 +118,8 @@ pub struct Panel {
     highlighted: Option<usize>,
     /// Pointer position when last checked; hover only counts if it has changed since.
     last_mouse: NSPoint,
+    /// Tiles per row in the current layout (for Up/Down keys).
+    cols: usize,
 }
 
 impl Panel {
@@ -174,11 +179,16 @@ impl Panel {
             unsafe { msg_send![super(this), init] }
         };
 
-        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None, last_mouse: NSPoint::new(0.0, 0.0) }
+        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None, last_mouse: NSPoint::new(0.0, 0.0), cols: 1 }
     }
 
     pub fn is_visible(&self) -> bool {
         self.panel.isVisible()
+    }
+
+    /// Tiles per row.
+    pub fn cols(&self) -> usize {
+        self.cols
     }
 
     pub fn frame(&self) -> NSRect {
@@ -202,6 +212,7 @@ impl Panel {
 
         let max_cols = (((visible.size.width * 0.92) - 2.0 * PAD + GAP) / (TILE_W + GAP)).floor().max(1.0) as usize;
         let cols = windows.len().clamp(1, max_cols);
+        self.cols = cols;
         let rows = windows.len().div_ceil(cols).max(1);
         let width = 2.0 * PAD + cols as f64 * TILE_W + (cols - 1) as f64 * GAP;
         let rows_tall = |n: usize| 2.0 * PAD + n as f64 * TILE_H + (n - 1) as f64 * GAP;
@@ -324,16 +335,37 @@ impl Panel {
 
         let app_icon = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid).and_then(|a| a.icon());
 
-        let thumb_rect = NSRect::new(NSPoint::new(8.0, 32.0), NSSize::new(size.width - 16.0, size.height - 40.0));
+        let thumb_rect = NSRect::new(NSPoint::new(8.0, 8.0), NSSize::new(size.width - 16.0, size.height - 40.0));
         let thumb = NSImageView::initWithFrame(NSImageView::alloc(mtm), thumb_rect);
         thumb.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         let initial = crate::thumbs::cached(w.id).or_else(|| app_icon.clone());
         thumb.setImage(initial.as_deref());
         inner.addSubview(&thumb);
 
+        // Minimized windows and hidden apps' windows: dimmed, with a small badge in the corner.
+        let badge = match w.state {
+            WindowState::Normal => None,
+            WindowState::Minimized => Some("minus.circle.fill"),
+            WindowState::Hidden => Some("eye.slash.circle.fill"),
+        };
+        if let Some(symbol) = badge {
+            thumb.setAlphaValue(DIMMED);
+            let side = 22.0;
+            let view = NSImageView::initWithFrame(
+                NSImageView::alloc(mtm),
+                // Top-right of the thumbnail, just under the title row.
+                NSRect::new(NSPoint::new(size.width - side - 10.0, size.height - 32.0 - side - 4.0), NSSize::new(side, side)),
+            );
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None);
+            view.setImage(image.as_deref());
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            view.setContentTintColor(Some(&NSColor::whiteColor()));
+            inner.addSubview(&view);
+        }
+
         let icon = NSImageView::initWithFrame(
             NSImageView::alloc(mtm),
-            NSRect::new(NSPoint::new(8.0, 7.0), NSSize::new(ICON, ICON)),
+            NSRect::new(NSPoint::new(8.0, size.height - 6.0 - ICON), NSSize::new(ICON, ICON)),
         );
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         icon.setImage(app_icon.as_deref());
@@ -345,7 +377,7 @@ impl Panel {
             format!("{} — {}", w.owner, w.title)
         };
         let label = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
-        label.setFrame(NSRect::new(NSPoint::new(8.0 + ICON + 6.0, 6.0), NSSize::new(size.width - ICON - 22.0, 18.0)));
+        label.setFrame(NSRect::new(NSPoint::new(8.0 + ICON + 6.0, size.height - 6.0 - ICON / 2.0 - 9.0), NSSize::new(size.width - ICON - 22.0, 18.0)));
         label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         label.setTextColor(Some(&NSColor::whiteColor()));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);

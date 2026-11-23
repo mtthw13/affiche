@@ -2,60 +2,77 @@
 //!
 //! The window server lists windows by stacking order, which drifts from "the order I used them"
 //! (activating an app can raise several of its windows; windows on other displays interleave).
-//! So we record focus changes ourselves:
-//! - NSWorkspace tells us when another app becomes active → note its focused window and move
-//!   our single AX observer onto that app.
-//! - The AX observer reports `AXFocusedWindowChanged` within the active app.
+//! So we record focus changes ourselves, the way DockDoor and AltTab do:
+//! - Every regular app gets an AX observer for `AXFocusedWindowChanged` / `AXMainWindowChanged`.
+//!   A report only counts while that app is frontmost.
+//! - When an app activates we do NOT read its focused window straight away: at that instant the
+//!   app often still names the window it had before. We reserve the activation's place in the
+//!   order and fill it in a moment later, once the app has settled.
 //! - `focus::focus` notes the window it just raised.
 //!
 //! As in windows.rs, the ordering logic (`Mru`) is pure Rust and unit-tested; the OS glue
 //! lives at the bottom.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::{NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
+};
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, kCFRunLoopCommonModes};
+use objc2_foundation::{NSNotificationName, NSTimer};
 
 use crate::ax;
-use crate::windows::WindowInfo;
+use crate::windows::{WindowInfo, WindowState};
 
-/// Window ids, most recent first.
+/// When each window was last focused, as a logical clock (higher = more recent).
 #[derive(Default)]
 pub struct Mru {
-    order: Vec<u32>,
+    stamps: HashMap<u32, u64>,
+    clock: u64,
 }
 
-/// Forget windows beyond this many (closed windows never get removed otherwise).
+/// Forget the oldest windows beyond this many (closed windows never get removed otherwise).
 const CAP: usize = 512;
 
 impl Mru {
+    /// Reserve the next moment in time, to be filled in later with `touch_at`.
+    pub fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
     /// `id` was just focused.
     pub fn touch(&mut self, id: u32) {
-        self.order.retain(|&x| x != id);
-        self.order.insert(0, id);
-        self.order.truncate(CAP);
+        let now = self.tick();
+        self.touch_at(id, now);
+    }
+
+    /// `id` was focused at `stamp`. Late news slots in behind whatever was focused since;
+    /// news older than what we already know about `id` is ignored.
+    pub fn touch_at(&mut self, id: u32, stamp: u64) {
+        let known = self.stamps.entry(id).or_insert(0);
+        *known = (*known).max(stamp);
+        if self.stamps.len() > CAP
+            && let Some(oldest) = self.stamps.iter().min_by_key(|(_, s)| **s).map(|(&id, _)| id)
+        {
+            self.stamps.remove(&oldest);
+        }
     }
 
     /// Sort `list` (in stacking order) by recency. Windows we've seen focused come first, most
-    /// recent first; the rest keep their stacking order after them.
+    /// recent first; the rest keep their stacking order after them. Minimized windows and
+    /// hidden apps' windows go after all the others, in the same order among themselves.
     pub fn sort(&self, list: &mut [WindowInfo]) {
-        list.sort_by_key(|w| self.order.iter().position(|&x| x == w.id).unwrap_or(usize::MAX));
-    }
-
-    /// Seed from a stacking-order listing, keeping anything already known in front.
-    pub fn seed(&mut self, list: &[WindowInfo]) {
-        for w in list {
-            if !self.order.contains(&w.id) {
-                self.order.push(w.id);
-            }
-        }
-        self.order.truncate(CAP);
+        list.sort_by_key(|w| (w.state != WindowState::Normal, Reverse(self.stamps.get(&w.id).copied().unwrap_or(0))));
     }
 }
 
@@ -65,33 +82,45 @@ unsafe extern "C" {
     fn _AXUIElementGetWindow(element: &AXUIElement, out: *mut u32) -> AXError;
 }
 
+/// How long after an activation we ask the app which window it focused.
+const SETTLE_SECONDS: f64 = 0.2;
+
+#[derive(Default)]
 struct Watch {
     mru: Mru,
-    /// Observer on the active app: (pid, observer).
-    observer: Option<(i32, CFRetained<AXObserver>)>,
-    _activation: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    /// One observer per app, by pid.
+    observers: HashMap<i32, CFRetained<AXObserver>>,
+    _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 thread_local! {
-    static WATCH: RefCell<Watch> = RefCell::new(Watch { mru: Mru::default(), observer: None, _activation: None });
+    static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
 }
 
 /// Start tracking. Call once on the main thread at launch.
-pub fn start(initial: &[WindowInfo]) {
-    WATCH.with(|w| w.borrow_mut().mru.seed(initial));
-    let block = RcBlock::new(|_note| app_activated());
-    let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // SAFETY: valid name and block; queue None delivers on the posting (main) thread.
-    let token = unsafe {
-        center.addObserverForName_object_queue_usingBlock(
-            Some(NSWorkspaceDidActivateApplicationNotification),
-            None,
-            None,
-            &block,
+pub fn start() {
+    // SAFETY: reading AppKit-exported notification names.
+    let (activated, launched, terminated) = unsafe {
+        (
+            NSWorkspaceDidActivateApplicationNotification,
+            NSWorkspaceDidLaunchApplicationNotification,
+            NSWorkspaceDidTerminateApplicationNotification,
         )
     };
-    WATCH.with(|w| w.borrow_mut()._activation = Some(token));
-    app_activated();
+    let tokens = vec![on(activated, app_activated), on(launched, sync_observers), on(terminated, sync_observers)];
+    WATCH.with(|w| w.borrow_mut()._tokens = tokens);
+    sync_observers();
+    // Nothing is mid-switch at launch, so the frontmost app's answer can be trusted right away.
+    if let Some(id) = frontmost_focused_window() {
+        touch(id);
+    }
+}
+
+fn on(name: &NSNotificationName, f: fn()) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+    let block = RcBlock::new(move |_note| f());
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: valid name and block; queue None delivers on the posting (main) thread.
+    unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) }
 }
 
 /// Record a window as just used.
@@ -114,35 +143,74 @@ fn window_id(el: &AXUIElement) -> Option<u32> {
     (unsafe { _AXUIElementGetWindow(el, &mut id) } == AXError::Success && id != 0).then_some(id)
 }
 
+fn own_pid() -> i32 {
+    std::process::id() as i32
+}
+
 fn frontmost_pid() -> Option<i32> {
     NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
 }
 
-fn frontmost_focused_window() -> Option<u32> {
-    let pid = frontmost_pid()?;
-    if pid == std::process::id() as i32 {
-        return None;
-    }
+fn focused_window(pid: i32) -> Option<u32> {
     // SAFETY: creating an AX handle for a pid is always allowed.
     let app = unsafe { AXUIElement::new_application(pid) };
     let win = ax::attr(&app, "AXFocusedWindow")?.downcast::<AXUIElement>().ok()?;
     window_id(&win)
 }
 
+fn frontmost_focused_window() -> Option<u32> {
+    focused_window(frontmost_pid().filter(|&pid| pid != own_pid())?)
+}
+
 fn app_activated() {
-    if let Some(id) = frontmost_focused_window() {
-        touch(id);
+    sync_observers();
+    let Some(pid) = frontmost_pid().filter(|&pid| pid != own_pid()) else { return };
+    if !WATCH.with(|w| w.borrow().observers.contains_key(&pid)) {
+        add_observer(pid); // Not a regular app (e.g. a menu-bar app showing a window).
     }
-    let Some(pid) = frontmost_pid() else { return };
-    if pid == std::process::id() as i32 {
-        return; // Keep watching the previous app; our own panels aren't windows we list.
+    // The activation happened now; which window it landed on is only reliable a moment later.
+    let stamp = WATCH.with(|w| w.borrow_mut().mru.tick());
+    let block = RcBlock::new(move |_timer| {
+        if let Some(id) = focused_window(pid) {
+            WATCH.with(|w| w.borrow_mut().mru.touch_at(id, stamp));
+        }
+    });
+    // SAFETY: the run loop retains the timer, and the timer retains the block.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(SETTLE_SECONDS, false, &block) };
+}
+
+/// Observe every regular app that is running, and drop observers of apps that quit.
+/// Apps we failed to observe (not ready yet, Accessibility not granted) are retried next time.
+fn sync_observers() {
+    let apps = NSWorkspace::sharedWorkspace().runningApplications();
+    let running: Vec<(i32, bool)> = apps
+        .iter()
+        .map(|a| (a.processIdentifier(), a.activationPolicy() == NSApplicationActivationPolicy::Regular))
+        .collect();
+    let gone: Vec<CFRetained<AXObserver>> = WATCH.with(|w| {
+        let observers = &mut w.borrow_mut().observers;
+        let pids: Vec<i32> = observers.keys().copied().filter(|p| !running.iter().any(|r| r.0 == *p)).collect();
+        pids.iter().filter_map(|p| observers.remove(p)).collect()
+    });
+    if let Some(main) = CFRunLoop::main() {
+        for observer in gone {
+            // SAFETY: the observer is valid.
+            let source = unsafe { observer.run_loop_source() };
+            // SAFETY: reading a CoreFoundation-exported constant.
+            main.remove_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+        }
     }
-    if WATCH.with(|w| w.borrow().observer.as_ref().map(|o| o.0) == Some(pid)) {
-        return;
+    for (pid, regular) in running {
+        if regular && pid != own_pid() && !WATCH.with(|w| w.borrow().observers.contains_key(&pid)) {
+            add_observer(pid);
+        }
     }
-    let observer = observe(pid);
-    // Dropping the old observer removes its run-loop source with it.
-    WATCH.with(|w| w.borrow_mut().observer = observer.map(|o| (pid, o)));
+}
+
+fn add_observer(pid: i32) {
+    if let Some(observer) = observe(pid) {
+        WATCH.with(|w| w.borrow_mut().observers.insert(pid, observer));
+    }
 }
 
 fn observe(pid: i32) -> Option<CFRetained<AXObserver>> {
@@ -154,12 +222,14 @@ fn observe(pid: i32) -> Option<CFRetained<AXObserver>> {
     let observer = unsafe { CFRetained::from_raw(observer) };
     // SAFETY: creating an AX handle for a pid is always allowed.
     let app = unsafe { AXUIElement::new_application(pid) };
-    // SAFETY: valid observer, element and notification name; refcon unused.
-    let err = unsafe {
-        observer.add_notification(&app, &CFString::from_str("AXFocusedWindowChanged"), ptr::null_mut())
-    };
-    if err != AXError::Success {
-        return None;
+    // The pid rides along as the refcon so the callback knows which app spoke.
+    // (Not AXFocusedUIElementChanged: AltTab found subscribing to it harms some apps.)
+    for name in ["AXFocusedWindowChanged", "AXMainWindowChanged"] {
+        // SAFETY: valid observer, element and notification name; the refcon is never dereferenced.
+        let err = unsafe { observer.add_notification(&app, &CFString::from_str(name), pid as usize as *mut c_void) };
+        if err != AXError::Success {
+            return None;
+        }
     }
     let main = CFRunLoop::main()?;
     // SAFETY: the observer is valid.
@@ -173,10 +243,15 @@ unsafe extern "C-unwind" fn on_focus(
     _observer: NonNull<AXObserver>,
     element: NonNull<AXUIElement>,
     _notification: NonNull<CFString>,
-    _refcon: *mut c_void,
+    refcon: *mut c_void,
 ) {
+    // A background app shuffling its windows says nothing about what the user is looking at.
+    let pid = refcon as usize as i32;
+    if frontmost_pid() != Some(pid) {
+        return;
+    }
     // SAFETY: AX passes a valid element (the newly focused window) for the callback's duration.
-    if let Some(id) = window_id(unsafe { element.as_ref() }) {
+    if let Some(id) = window_id(unsafe { element.as_ref() }).or_else(|| focused_window(pid)) {
         touch(id);
     }
 }
@@ -186,11 +261,23 @@ mod tests {
     use super::*;
 
     fn win(id: u32) -> WindowInfo {
-        WindowInfo { id, pid: 1, owner: "App".into(), title: String::new(), bounds: (0.0, 0.0, 100.0, 100.0), layer: 0 }
+        WindowInfo { id, pid: 1, owner: "App".into(), title: String::new(), bounds: (0.0, 0.0, 100.0, 100.0), layer: 0, state: crate::windows::WindowState::Normal }
     }
 
     fn ids(list: &[WindowInfo]) -> Vec<u32> {
         list.iter().map(|w| w.id).collect()
+    }
+
+    #[test]
+    fn minimized_and_hidden_go_last() {
+        let mut m = Mru::default();
+        m.touch(3);
+        m.touch(1); // most recent, but minimized
+        let mut list = vec![win(1), win(2), win(3), win(4)];
+        list[0].state = WindowState::Minimized;
+        list[3].state = WindowState::Hidden;
+        m.sort(&mut list);
+        assert_eq!(ids(&list), [3, 2, 1, 4]);
     }
 
     #[test]
@@ -215,13 +302,27 @@ mod tests {
     }
 
     #[test]
-    fn seed_appends_behind_known() {
+    fn late_news_slots_in_behind_newer_focus() {
         let mut m = Mru::default();
+        m.touch(1);
+        let activation = m.tick();
         m.touch(2);
-        m.seed(&[win(1), win(2), win(3)]);
-        let mut list = vec![win(3), win(1), win(2)];
+        m.touch_at(3, activation);
+        let mut list = vec![win(1), win(2), win(3)];
         m.sort(&mut list);
-        assert_eq!(ids(&list), [2, 1, 3]);
+        assert_eq!(ids(&list), [2, 3, 1]);
+    }
+
+    #[test]
+    fn older_news_cannot_demote() {
+        let mut m = Mru::default();
+        let old = m.tick();
+        m.touch(1);
+        m.touch(2);
+        m.touch_at(2, old);
+        let mut list = vec![win(1), win(2)];
+        m.sort(&mut list);
+        assert_eq!(ids(&list), [2, 1]);
     }
 
     #[test]
@@ -230,7 +331,8 @@ mod tests {
         for id in 0..(CAP as u32 + 10) {
             m.touch(id);
         }
-        assert_eq!(m.order.len(), CAP);
-        assert_eq!(m.order[0], CAP as u32 + 9);
+        assert_eq!(m.stamps.len(), CAP);
+        assert!(m.stamps.contains_key(&(CAP as u32 + 9)));
+        assert!(!m.stamps.contains_key(&0));
     }
 }

@@ -8,8 +8,12 @@ mod dock;
 mod eventtap;
 mod focus;
 mod hotkey;
+mod layout;
+mod login;
 mod permissions;
 mod recency;
+mod skylight;
+mod snap;
 mod thumbs;
 mod ui;
 mod windows;
@@ -48,21 +52,24 @@ fn snapshot(dir: &str) {
 }
 
 fn print_windows() {
+    let start = std::time::Instant::now();
     let list = windows::list_windows();
-    println!("{:>7}  {:>6}  {:<24}  {:<40}  size", "id", "pid", "app", "title");
+    let took = start.elapsed();
+    println!("{:>7}  {:>6}  {:<24}  {:<40}  {:<9}  size", "id", "pid", "app", "title", "state");
     for w in &list {
         let (_, _, width, height) = w.bounds;
         println!(
-            "{:>7}  {:>6}  {:<24}  {:<40}  {}x{}",
+            "{:>7}  {:>6}  {:<24}  {:<40}  {:<9}  {}x{}",
             w.id,
             w.pid,
             truncate(&w.owner, 24),
             truncate(&w.title, 40),
+            format!("{:?}", w.state),
             width as i64,
             height as i64
         );
     }
-    println!("\n{} windows.", list.len());
+    println!("\n{} windows, listed in {} ms.", list.len(), took.as_millis());
     if !permissions::screen_recording_granted() {
         println!("Titles are blank: this terminal doesn't have Screen Recording permission.");
     }

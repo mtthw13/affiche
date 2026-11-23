@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switcher Feature Map</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1c1c1e; --muted: #6b6b70; --line: #e3e3e0;
+  --adopt: #1f7a4d; --adopt-bg: #e3f4ea; --later: #8a5a00; --later-bg: #fbf0d9;
+  --skip: #6b6b70; --skip-bg: #efefed; --have: #1d5fa8; --have-bg: #e2edf9;
+  --accent: #1d5fa8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141416; --panel: #1d1d20; --text: #ececef; --muted: #9a9aa2; --line: #2e2e33;
+    --adopt: #6fd39d; --adopt-bg: #183326; --later: #f0c36a; --later-bg: #3a2e14;
+    --skip: #9a9aa2; --skip-bg: #26262a; --have: #8ab8ee; --have-bg: #172a40; --accent: #8ab8ee;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141416; --panel: #1d1d20; --text: #ececef; --muted: #9a9aa2; --line: #2e2e33;
+  --adopt: #6fd39d; --adopt-bg: #183326; --later: #f0c36a; --later-bg: #3a2e14;
+  --skip: #9a9aa2; --skip-bg: #26262a; --have: #8ab8ee; --have-bg: #172a40; --accent: #8ab8ee;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 22px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.stat span { color: var(--muted); font-size: 13px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 18px;
+  position: sticky; top: 0; background: var(--bg); padding: 10px 0; z-index: 2; }
+.controls input { flex: 1 1 220px; min-width: 0; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+.chip { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 999px;
+  padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+section { margin-bottom: 28px; }
+h2 { font-size: 18px; margin: 0 0 4px; }
+.sec-note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+.table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; min-width: 1080px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+td.feat { font-weight: 600; width: 15%; }
+td.app { width: 17%; }
+td.aff { width: 12%; color: var(--muted); }
+td.why { color: var(--muted); }
+.no { color: var(--muted); opacity: 0.6; }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+.t-adopt { color: var(--adopt); background: var(--adopt-bg); }
+.t-later { color: var(--later); background: var(--later-bg); }
+.t-skip { color: var(--skip); background: var(--skip-bg); }
+.t-have { color: var(--have); background: var(--have-bg); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+.empty { color: var(--muted); padding: 24px 0; display: none; }
+footer { color: var(--muted); font-size: 13px; margin-top: 32px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Switcher feature map</h1>
+<p class="sub">Every setting and feature in <b>AltTab 11.10.2</b>, <b>DockDoor 1.42.5</b> and the window manager
+<b>Rectangle 2.0.5</b>, gathered from each app's full set of interface strings, compared with what <b>Affiche</b> does today. The last column is the proposed decision; the
+reasoning is in <code>docs/prd.md</code>.</p>
+
+<div class="summary" id="summary"></div>
+
+<div class="legend">
+  <span><span class="tag t-have">Have</span> Affiche already does it</span>
+  <span><span class="tag t-adopt">Adopt</span> build next</span>
+  <span><span class="tag t-later">Later</span> worth it after the basics</span>
+  <span><span class="tag t-skip">Skip</span> leave out on purpose</span>
+</div>
+
+<div class="controls">
+  <input id="q" type="search" placeholder="Filter features…" aria-label="Filter features">
+  <button class="chip" data-v="all" aria-pressed="true">All</button>
+  <button class="chip" data-v="have" aria-pressed="false">Have</button>
+  <button class="chip" data-v="adopt" aria-pressed="false">Adopt</button>
+  <button class="chip" data-v="later" aria-pressed="false">Later</button>
+  <button class="chip" data-v="skip" aria-pressed="false">Skip</button>
+</div>
+
+<div id="sections"></div>
+<p class="empty" id="empty">No features match.</p>
+
+<footer>Sources: <code>/Applications/AltTab.app</code> (en.lproj/Localizable.strings) and <code>DockDoor.dmg</code>
+(Localizable.strings keys), and Rectangle v2.0.5 source (<code>Localizable.xcstrings</code>, <code>WindowAction.swift</code>,
+<code>Defaults.swift</code> from github.com/rxhanson/Rectangle; not installed on this Mac), read 2026-11-23. "—" means the app has no such feature.</footer>
+</main>
+
+<script>
+// [feature, AltTab, DockDoor, Rectangle, Affiche today, verdict, why]
+const DATA = [
+ { title: "Switcher: shortcut and keys", note: "How the keyboard switcher is opened, driven and closed.", rows: [
+  ["Open with hold + press", "Hold a modifier, press a key; both configurable", "Initialization key + trigger key; or take over ⌘Tab", "—", "⌥Tab, fixed", "have", "Fixed ⌥Tab is the point; no recorder UI needed."],
+  ["Change the shortcut", "Shortcut recorder per shortcut", "Shortcut recorder with setup guide", "—", "—", "later", "Only if ⌥Tab ever clashes; a short menu of presets would do."],
+  ["Extra shortcuts with their own filter", "Up to 9 (Pro); free has 2", "Alternate shortcuts, each with a filter mode", "—", "—", "adopt", "One extra: ⌥` for the current app's windows."],
+  ["Take over ⌘Tab", "—", "Cmd+Tab enhancement: previews inside the system ⌘Tab", "—", "—", "skip", "Affiche owns ⌥Tab instead; leaves the system switcher alone."],
+  ["What release does", "Focus selected window / do nothing", "Release to select (on/off)", "—", "Release focuses", "have", ""],
+  ["Go back", "Shift; configurable", "Shift or Shift+Tab (option to require Shift+Tab); backward key configurable", "—", "Shift-Tab", "have", ""],
+  ["Cancel", "Configurable, default Esc", "Esc", "—", "Esc", "have", ""],
+  ["Focus without releasing", "Space", "Selection key (Return)", "—", "—", "adopt", "Return; free with arrow-key work."],
+  ["Arrow keys", "On/off", "Left/right/down; option to pass ⌃Arrow to the system for Spaces", "—", "—", "adopt", "Arrows move in the grid; let ⌃Arrow through."],
+  ["Vim keys (hjkl)", "On/off", "On/off", "—", "—", "skip", "Clashes with search later; few users."],
+  ["Mouse hover selects", "On/off", "On/off, plus auto-scroll while hovering", "—", "Yes (after the pointer moves)", "have", ""],
+  ["Click a tile", "Yes", "Yes", "—", "Yes", "have", ""],
+  ["Close / minimize / quit / hide / fullscreen selected", "W, M, Q, H, F (rebindable)", "⌘+key actions: close, minimize, quit, hide, fullscreen, maximize, center, new window…", "—", "—", "later", "W and Q are the useful two; show a one-line hint."],
+  ["Type to search", "Pro", "Fuzzy search, adjustable fuzziness, focus on open, custom search key", "—", "—", "later", "Useful with many windows; build after all-Spaces."],
+  ["Start on second window", "Implicit", "Option; plus 'Windows-style' ordering", "—", "Yes (previous window preselected)", "have", ""],
+  ["Appearance delay", "Slider (ms)", "'Show instantly' toggle", "—", "Fixed", "skip", "Pick one good value."],
+  ["Cursor follows focus", "On/off", "'Mouse follows focus'", "—", "—", "skip", "Niche."],
+  ["Trackpad swipe opens switcher", "3/4-finger, horizontal/vertical; haptics", "Swipe with sensitivity; swipes on tiles", "—", "—", "skip", "Fights system gestures."],
+  ["Ignore shortcut in some apps", "Per bundle ID, always / when fullscreen (VMs, remote desktop)", "Fullscreen app blacklist", "'Ignore frontmost.app' turns off shortcuts and drag-snap per app", "—", "later", "Only matters with full-screen VMs or remote desktop."],
+ ]},
+ { title: "Switcher: which windows appear", note: "Filtering and ordering.", rows: [
+  ["Apps: all / active app", "Per shortcut", "Active app only; active app + current Space", "—", "All apps", "adopt", "Comes with the ⌥` shortcut."],
+  ["Spaces: all / visible / current", "Per shortcut", "Current Space only (on/off)", "—", "Current Space only", "adopt", "Biggest gap. Default to all Spaces."],
+  ["Screens: all / active / under mouse", "Per shortcut", "Current monitor only (on/off)", "—", "All screens", "have", ""],
+  ["Minimized windows", "Show / hide / show at end", "Include; sort to end; dim with indicator", "—", "Not listed", "adopt", "Show at the end, dimmed."],
+  ["Hidden apps' windows", "Show / hide / show at end", "Same toggle as minimized", "—", "Not listed", "adopt", "Same treatment as minimized."],
+  ["Fullscreen windows", "Show / hide", "—", "—", "Only if on current Space", "adopt", "Fullscreen windows live on their own Space; comes with all-Spaces."],
+  ["Apps with no open window", "Show / show at end / hide", "Icon-only entries at the end; ⌘N opens a window", "—", "—", "skip", "That's ⌘Tab's job."],
+  ["Browser/Finder tabs", "Separate window per tab / single", "Collapse native tabs (on/off)", "—", "One per window", "have", ""],
+  ["One window per app / group apps", "Option", "Group by app", "—", "—", "skip", ""],
+  ["Order", "Recently focused / recently created / alphabetical / Space order", "Recent / creation / alphabetical / grouped by app", "—", "Most recently used", "have", "One order that works."],
+  ["Hide apps (blacklist)", "Per bundle ID: always / when no window", "Per bundle ID; general exclusions", "—", "Layer/size filter", "skip", "Hard-code a skip list if junk shows up."],
+  ["Hide by window title", "'Window title contains' pattern", "Window title filters", "—", "—", "skip", ""],
+  ["Small windows", "—", "Show windows under 100px (on/off)", "—", "Hidden under a minimum size", "have", ""],
+  ["Ignore apps with one window", "—", "On/off", "—", "—", "skip", ""],
+  ["Multiple instances of one app", "—", "Group instances together", "—", "Grouped by app path (Dock)", "have", ""],
+ ]},
+ { title: "Switcher: look", note: "Panel and tile appearance.", rows: [
+  ["Styles", "Thumbnails / App Icons (Pro) / Titles (Pro)", "Full previews or compact list; auto-switch to list above N windows", "—", "Thumbnails", "have", ""],
+  ["Auto size", "Pro: bigger previews with few windows, more with many", "'Dynamic image sizing', aspect-ratio lock", "—", "Fixed tile size, up to 4 rows then scroll", "later", "Tiles sized to the window count; no sliders."],
+  ["Theme", "System / light / dark; macOS or Windows 10 look", "System / light / dark", "—", "Follows system", "have", ""],
+  ["Panel material", "—", "Blurred / solid / custom colour / Liquid Glass with opacity, blur, saturation, tint, border, variant", "—", "Fixed", "later", "Use the system glass as-is; no tuning knobs."],
+  ["Size sliders", "Max width/height %, rows, min/max tile width, icon size, font size", "Rows, columns, preview size, padding/spacing scale, corner radius, shadow", "—", "Fixed", "skip", "Choose good fixed values."],
+  ["Align / position", "Align left/center/right", "Placement; anchor top edge; offsets", "—", "Centered", "have", ""],
+  ["Which screen", "Mouse / active / menu-bar screen", "Mouse / last active window / chosen display", "—", "Screen with mouse", "have", ""],
+  ["Title truncation", "Start / middle / end", "Truncate start/middle/end or scrolling marquee", "—", "End", "have", ""],
+  ["Title content", "—", "App name / window title / both; font size", "—", "Window title + app icon", "have", ""],
+  ["Status icons", "Minimized / fullscreen / on Space N; hide option", "Dimmed minimized/hidden; Space number labels", "—", "—", "adopt", "Only dim + glyph for minimized/hidden."],
+  ["App badges", "Red badge with count", "—", "—", "—", "skip", ""],
+  ["Window buttons on tiles", "Coloured circles on hover", "Traffic lights; 4 visibility modes, 16 positions", "—", "—", "skip", ""],
+  ["Selection look", "Fixed", "Colour, opacity, gradient, accent colour, active border, dim unselected", "—", "Accent highlight", "have", ""],
+  ["Live video previews", "Pro", "Live preview (all / selected), FPS, quality", "—", "Static, cached", "skip", "CPU cost for little gain."],
+  ["Big preview of selection", "'Preview selected window'", "Full-size preview of the window", "—", "—", "skip", ""],
+  ["Animations", "Fade in/out", "Animation speed, sliding, fade-out duration", "Animate windows and snap footprint (experimental)", "None", "have", "Respect Reduce Motion if any are added."],
+  ["Thumbnail quality / cache", "Capture in background (avoids purple dot)", "Quality profiles, resolution scale, cache lifespan, debounce", "—", "640px, cached, capture on open", "have", ""],
+ ]},
+ { title: "Dock previews", note: "Hovering a Dock icon (DockDoor only; AltTab has none).", rows: [
+  ["Previews on hover", "—", "Yes; or require a click", "—", "Yes", "have", ""],
+  ["Delays and fade", "—", "Open delay, fade-out duration, inactivity timer, delay only first time", "—", "Fixed, short grace period", "have", ""],
+  ["Jump straight to another icon", "—", "Instant when moving between icons", "—", "Re-checks on hover change", "have", "Confirm it feels instant."],
+  ["Keep open while moving sideways", "—", "On/off", "—", "Grace period", "have", ""],
+  ["Stay put when Dock auto-hides", "—", "Anchor to first icon position", "—", "Handles auto-hidden bottom Dock", "have", ""],
+  ["Hovering a tile does…", "—", "Nothing / preview / bring forward, with delay", "—", "Highlights", "have", ""],
+  ["Close or minimize from a tile", "—", "Traffic lights, Close All / Minimize All", "—", "—", "later", "One close button on hover."],
+  ["Middle-click a tile", "—", "Configurable action", "—", "—", "later", "Middle-click closes."],
+  ["Show minimized windows", "—", "Yes, dimmed", "—", "No", "adopt", "Same list as the switcher."],
+  ["Click front app's icon", "—", "Minimize all / hide (Windows-style)", "—", "System default", "skip", "Changes a core Dock behaviour."],
+  ["Restore minimized on icon click", "—", "On/off", "—", "System default", "skip", ""],
+  ["Quit last window → quit app", "—", "With never/only lists", "—", "—", "skip", ""],
+  ["Windowless app placeholder", "—", "Placeholder; quit button", "—", "Nothing shown", "skip", ""],
+  ["Media / calendar / folder widgets", "—", "Music & Spotify controls with lyrics, today's events, folder contents", "—", "—", "skip", "Scope creep."],
+  ["Active app line under icon", "—", "Line or dots, colour, size", "—", "—", "skip", ""],
+  ["Lock Dock to a screen", "—", "Lock to display, bypass key", "—", "—", "skip", ""],
+  ["Scroll on Dock icon", "—", "Up = bring to front, down = hide; music volume/seek", "—", "—", "skip", ""],
+  ["Aero shake", "—", "Shake a dragged preview to minimize others", "—", "—", "skip", ""],
+  ["Layout limits", "—", "Rows/columns by Dock side, ignore screen limit", "—", "Up to 4 rows", "have", ""],
+  ["Only this display's windows", "—", "On/off", "—", "All windows of the app", "have", ""],
+  ["Disable for some apps", "—", "App list; separate widget filter", "—", "—", "skip", ""],
+ ]},
+ { title: "Window management", note: "DockDoor's 'Window Gestures'. AltTab has none; Rectangle's snapping is in the next section.", rows: [
+  ["Title-bar trackpad gestures", "—", "Swipe to snap halves/corners/fill, pinch for fullscreen, double-tap to center", "—", "—", "skip", "A separate product (Rectangle, etc.)."],
+  ["Menu-bar gestures", "—", "Swipe to minimize all / restore / next app", "—", "—", "skip", ""],
+  ["Dock icon gestures", "—", "Pinch to quit, swipe to minimize/restore", "—", "—", "skip", ""],
+  ["Bring windows to current Space", "—", "Action", "—", "—", "skip", ""],
+  ["Reserve space for custom dock", "—", "Pixels", "Screen-edge gaps per side (hidden defaults)", "—", "skip", ""],
+ ]},
+ { title: "Window snapping (Rectangle)", note: "Rectangle's actions, defaults and behaviour. Affiche takes halves, maximize, drag to snap and its own overlapping pair; the rest is undecided, marked Skip as a proposal only.", rows: [
+  ["Halves", "—", "Title-bar swipe", "Left/right/top/bottom, center half; ⌃⌥ arrows", "Left/right; ⌃⌥← ⌃⌥→", "have", "Left and right only."],
+  ["Quarters", "—", "Title-bar swipe", "Four corners; ⌃⌥U/I/J/K", "—", "skip", ""],
+  ["Thirds and two-thirds", "—", "—", "First/center/last third and two-thirds (⌃⌥D/F/G, E/R/T); vertical thirds", "—", "skip", ""],
+  ["Fourths and three-fourths", "—", "—", "Four columns; first/center/last three-fourths", "—", "skip", ""],
+  ["Finer grids", "—", "—", "Sixths, eighths, ninths, twelfths, sixteenths, corner thirds, vertical sixths/eighths; no default keys", "—", "skip", ""],
+  ["Maximize variants", "—", "Fill gesture; ⌘ action in switcher", "Maximize (⌃⌥↩), almost maximize (sized %), maximize height (⌃⌥⇧↑)", "Maximize (⌃⌥↩)", "have", ""],
+  ["Center", "—", "Double-tap to center; ⌘ action", "Center (⌃⌥C), center prominently, center two/three-fourths", "—", "skip", ""],
+  ["Restore", "—", "—", "Previous size (⌃⌥⌫); repeated maximize restores; restore on unsnap", "—", "skip", ""],
+  ["Larger / smaller", "—", "—", "⌃⌥= / ⌃⌥−; width- or height-only; 30 px step; double or halve a side", "—", "skip", ""],
+  ["Move to edge", "—", "—", "Move left/right/up/down keeping size; optional centering on the other axis", "—", "skip", ""],
+  ["Next / previous display", "—", "—", "⌃⌥⌘←/→; display 1–9; cursor follows; keeps maximized state", "—", "skip", "Affiche focuses windows; it doesn't move them."],
+  ["Specific size", "—", "—", "'Specified' action, default 1680×1050", "—", "skip", ""],
+  ["Tile / cascade", "—", "—", "Tile or cascade all or active app; rows/columns (max 3); reverse all", "—", "skip", ""],
+  ["Repeated shortcut", "—", "—", "Cycle ½ → ⅔ → ⅓ (default); or next display, switch sides, cycle quadrants, nothing; custom sizes", "Half ↔ wide (80%)", "have", ""],
+  ["Shortcut sets", "—", "—", "Recommended (⌃⌥) or Spectacle (⌘⌥); record any key; 'remove restrictions'", "—", "skip", "Affiche has two shortcuts, not seventy."],
+  ["Mouse-button shortcuts", "—", "—", "Actions on extra mouse buttons; act on window under pointer", "—", "skip", ""],
+  ["Drag to snap", "—", "Aero shake only", "Drag to edge or corner; on by default; modifier option; per-app ignore", "Left/right edge → half, top → maximize", "have", "Turn off macOS edge tiling so the two don't both fire."],
+  ["Snap areas", "—", "—", "Action per edge/corner, landscape and portrait sets; compound thirds/sixths/eighths; snap margins and corner size", "—", "skip", ""],
+  ["Snap footprint", "—", "—", "Preview overlay: opacity, colour, border, blur, fade; haptic feedback", "Accent-coloured outline", "have", ""],
+  ["Gaps", "—", "—", "Gap between windows (px); per-side screen-edge gaps; skip top gap; gaps on maximize", "—", "skip", ""],
+  ["Overlapping pair", "—", "—", "—", "⌃⌥O: two windows at 80% from opposite edges, each with a clickable strip", "have", "Affiche's own; for flipping between two large windows."],
+  ["Stacked windows", "—", "—", "Badge on windows snapped to the same spot; list on hover; Cycle Stacked Windows forward/back", "—", "later", "The switcher-shaped bit: a ⌥` style filter for windows sharing a spot. Only if asked."],
+  ["Todo mode", "—", "—", "Pin one app as a sidebar (400 px, left/right); Reflow / Toggle Todo", "—", "skip", ""],
+  ["Stage Manager", "—", "—", "Keeps the recent-apps strip (190 px) clear; drag from stage", "—", "skip", "Revisit only if the switcher mis-lists Stage Manager windows."],
+  ["macOS tiling conflict", "—", "—", "Detects macOS edge tiling; offers to turn one off", "—", "skip", ""],
+  ["Title-bar double-click", "—", "—", "Maximize/restore on double-click; per-app exclusions", "—", "skip", ""],
+  ["Green button maximizes", "—", "—", "Instead of Full Screen; modifier for default", "—", "skip", ""],
+  ["Mission Control drag guard", "—", "—", "Stops fast drags to the top opening Mission Control", "—", "skip", ""],
+  ["Multi-display options", "—", "—", "Cursor-screen detection; treat displays as one; thirds span displays; display ordering", "—", "skip", ""],
+  ["Small-window handling", "—", "—", "Warns when a window can't shrink; offsets overlapping windows", "—", "skip", ""],
+  ["New-window rules", "—", "—", "Hidden defaults: auto-maximize, run an action on new windows", "—", "skip", ""],
+  ["Action menu", "—", "—", "Every action listed with its shortcut; toggles for Extra and additional sizes", "—", "skip", "Affiche's menu stays short."],
+ ]},
+ { title: "App and housekeeping", note: "Everything outside the panels.", rows: [
+  ["Start at login", "On/off", "On/off", "On/off", "—", "adopt", "One menu toggle."],
+  ["Menu-bar icon", "6 icon choices; hide", "Show/hide (launch again to reveal)", "Hide (relaunch from Finder to reveal)", "One fixed icon", "have", ""],
+  ["Permissions onboarding", "Guided; check permissions", "Welcome flow with explanations", "Welcome screen picks shortcut set; Accessibility prompt", "Menu status + Request permissions", "have", ""],
+  ["Updates", "Sparkle: off / check / auto-install", "Sparkle: auto check, stable/beta channel", "Sparkle: auto-check on/off, Check for Updates…", "—", "skip", "No network code."],
+  ["Crash reports", "Never / ask / always (App Center)", "—", "—", "—", "skip", "No network code."],
+  ["Feedback / bug report form", "Posts GitHub issue", "Links to GitHub, Discord", "—", "—", "skip", ""],
+  ["Import / export settings", "Yes", "JSON backup", "Import / Export Config (JSON)", "—", "skip", "No settings to export."],
+  ["Reset settings", "Reset and restart", "Reset all", "Restore default shortcuts & snap areas", "—", "skip", ""],
+  ["Language", "Picker", "System", "System (localized)", "English", "skip", ""],
+  ["Paid tier / licence", "Pro licence, trial, activations", "Separate paid app; donation links", "—", "—", "skip", ""],
+  ["About + credits", "About tab + Acknowledgments tab", "Contributors, translators", "About Rectangle", "—", "adopt", "One standard About panel."],
+  ["Move to Applications", "LetsMove prompt", "—", "—", "Install script copies it", "have", ""],
+  ["Debug logs / metrics", "Debug logs", "Debug logging, performance metrics, export logs", "View Logging…", "--list-windows", "have", ""],
+  ["Settings search / descriptions", "—", "Search settings; show descriptions", "—", "—", "skip", ""],
+  ["Performance profiles", "—", "Lightweight / standard / advanced, FPS, debounce", "—", "—", "skip", ""],
+  ["Extra app folders", "—", "Custom application directories", "—", "—", "skip", ""],
+  ["AppleScript", "—", "Scripting dictionary", "URL scheme (rectangle://execute-action), asks before acting", "—", "skip", ""],
+ ]},
+];
+
+const LABEL = { have: "Have", adopt: "Adopt", later: "Later", skip: "Skip" };
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const cell = s => s === "—" ? '<span class="no">—</span>' : esc(s);
+
+function renderSummary() {
+  const all = DATA.flatMap(s => s.rows);
+  const n = v => all.filter(r => r[5] === v).length;
+  const has = i => all.filter(r => r[i] !== "—").length;
+  const at = has(1), dd = has(2), rc = has(3);
+  document.getElementById("summary").innerHTML = [
+    [all.length, "features mapped"], [at, "in AltTab"], [dd, "in DockDoor"], [rc, "in Rectangle"],
+    [n("have"), "Affiche has"], [n("adopt"), "to adopt now"], [n("later"), "for later"], [n("skip"), "to skip"],
+  ].map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join("");
+}
+
+let verdict = "all";
+function render() {
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  let shown = 0;
+  document.getElementById("sections").innerHTML = DATA.map(sec => {
+    const rows = sec.rows.filter(r => (verdict === "all" || r[5] === verdict) &&
+      (!q || r.join(" ").toLowerCase().includes(q)));
+    shown += rows.length;
+    if (!rows.length) return "";
+    return `<section><h2>${esc(sec.title)}</h2><p class="sec-note">${esc(sec.note)}</p>
+      <div class="table-wrap"><table><thead><tr><th>Feature</th><th>AltTab</th><th>DockDoor</th><th>Rectangle</th>
+      <th>Affiche today</th><th>Decision</th><th>Why</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td class="feat">${esc(r[0])}</td><td class="app">${cell(r[1])}</td>
+        <td class="app">${cell(r[2])}</td><td class="app">${cell(r[3])}</td>
+        <td class="aff">${cell(r[4])}</td><td><span class="tag t-${r[5]}">${LABEL[r[5]]}</span></td>
+        <td class="why">${esc(r[6])}</td></tr>`).join("")}
+      </tbody></table></div></section>`;
+  }).join("");
+  document.getElementById("empty").style.display = shown ? "none" : "block";
+}
+
+document.getElementById("q").addEventListener("input", render);
+document.querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => {
+  verdict = b.dataset.v;
+  document.querySelectorAll(".chip").forEach(c => c.setAttribute("aria-pressed", c === b ? "true" : "false"));
+  render();
+}));
+renderSummary();
+render();
+</script>
+</body>
+</html>

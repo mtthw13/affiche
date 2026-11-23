@@ -5,11 +5,11 @@ use std::cell::RefCell;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSEvent, NSImage, NSScreen};
+use objc2_app_kit::{NSEvent, NSImage, NSScreen, NSWorkspace};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSTimer};
 
 use crate::eventtap::{self, Key};
-use crate::hotkey::{Action, KeyEvent, State, SwitcherState};
+use crate::hotkey::{Action, State, SwitcherState};
 use crate::ui::{self, Kind, Panel, Placement};
 use crate::windows::{self, WindowInfo};
 use crate::{dock, focus, recency, thumbs};
@@ -54,7 +54,8 @@ pub fn start(mtm: MainThreadMarker) {
     };
     CONTROLLER.with(|cell| *cell.borrow_mut() = Some(c));
 
-    recency::start(&windows::list_windows());
+    recency::start();
+    crate::snap::start(mtm);
     install_inputs();
     // Retry every 2 s: permissions may be granted later, and the Dock may be relaunched.
     schedule(2.0, install_inputs);
@@ -93,18 +94,31 @@ impl Controller {
                 }
                 return false;
             }
-            Key::Modifier(ev) | Key::Down(ev) => ev,
+            Key::Snap(cmd, code, repeat) => {
+                if self.machine.state != State::Idle {
+                    return false;
+                }
+                if !repeat {
+                    self.swallowed.push(code);
+                    crate::snap::run(cmd, self.mtm);
+                }
+                return true;
+            }
+            Key::Modifier(ev) | Key::Down(ev, _) => ev,
         };
-        let opening = matches!(ev, KeyEvent::Tab | KeyEvent::ShiftTab)
-            && self.machine.state == State::Idle
-            && self.machine.option_held;
+        let opening = ev.opens() && self.machine.state == State::Idle && self.machine.option_held;
         if opening {
             let mut list = windows::list_windows();
+            if ev.is_grave() {
+                // ⌥`: only the front app's windows.
+                let front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
+                list.retain(|w| Some(w.pid) == front);
+            }
             recency::sort(&mut list);
             self.switcher_windows = list;
         }
         let was_showing = self.machine.state != State::Idle;
-        let action = self.machine.on_event(ev, self.switcher_windows.len());
+        let action = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.cols());
         match action {
             Action::None => {}
             Action::Highlight(i) => {
@@ -124,9 +138,9 @@ impl Controller {
             }
             Action::Cancel => self.switcher.hide(),
         }
-        let swallow = matches!(key, Key::Down(_)) && (was_showing || action != Action::None);
-        if swallow {
-            self.swallowed.push(eventtap::keycode_of(ev));
+        let swallow = matches!(key, Key::Down(..)) && (was_showing || action != Action::None);
+        if swallow && let Key::Down(_, code) = key {
+            self.swallowed.push(code);
         }
         swallow
     }

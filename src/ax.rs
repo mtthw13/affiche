@@ -67,3 +67,28 @@ pub fn perform(el: &AXUIElement, action: &str) {
     // SAFETY: plain AX call on a valid element.
     unsafe { el.perform_action(&cfstr(action)) };
 }
+
+/// Move and resize a window. `r` is in AX coordinates.
+/// Size is set before and after the move: a window can't grow past the edge of the screen it
+/// is on, so the first resize may be clipped until the move has happened.
+pub fn set_frame(el: &AXUIElement, r: CGRect) {
+    let (mut p, mut s) = (r.origin, r.size);
+    // SAFETY: each pointer is valid for the struct type named by the AXValueType; AX copies it.
+    let (pos, size) = unsafe {
+        (
+            AXValue::new(AXValueType::CGPoint, NonNull::from(&mut p).cast()),
+            AXValue::new(AXValueType::CGSize, NonNull::from(&mut s).cast()),
+        )
+    };
+    let (Some(pos), Some(size)) = (pos, size) else { return };
+    // SAFETY: AX accepts AXValues for these attributes.
+    unsafe {
+        el.set_attribute_value(&cfstr("AXSize"), &size);
+        el.set_attribute_value(&cfstr("AXPosition"), &pos);
+        el.set_attribute_value(&cfstr("AXSize"), &size);
+    }
+}
+
+pub fn bool(el: &AXUIElement, name: &str) -> bool {
+    attr(el, name).and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|b| b.as_bool())
+}
