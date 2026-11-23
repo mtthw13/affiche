@@ -3,27 +3,35 @@
 //! Each tile: small app icon and title along the top, thumbnail (or app icon until the
 //! thumbnail arrives) below.
 //! A transparent button over the tile makes it clickable; its tag is the tile index.
+//! The selected tile shows a × (close window) button. The switcher also lists its apps on the
+//! right, each with a quit button; the Dock preview has a Quit button above its tiles.
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions,
+    NSTrackingArea, NSTrackingAreaOptions,
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSButton,
     NSColor, NSControl, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode,
     NSPanel, NSPopUpMenuWindowLevel, NSResponder, NSRunningApplication, NSScreen, NSScrollView, NSTextField,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSView, NSVisualEffectBlendingMode, NSCellImagePosition, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
+use crate::grid::{self, Frame, GAP, PAD, TILE_H, TILE_W};
+use crate::settings::{self, Setting};
 use crate::windows::{WindowInfo, WindowState};
 
-const TILE_W: f64 = 230.0;
-const TILE_H: f64 = 176.0;
-const GAP: f64 = 8.0;
-const PAD: f64 = 14.0;
 const ICON: f64 = 22.5;
+/// Side of the × button on a tile.
+const CONTROL: f64 = 20.0;
+/// Width of the switcher's app list.
+const SIDE_W: f64 = 200.0;
+/// Height of one row in the app list, and of its "Apps" title.
+const ROW_H: f64 = 28.0;
+/// Height of the Dock preview's Quit bar.
+const BAR_H: f64 = 30.0;
 /// Opacity of a minimized or hidden window's thumbnail.
 const DIMMED: f64 = 0.45;
 /// At most this many rows are visible; further rows scroll.
@@ -75,6 +83,22 @@ define_class!(
 );
 
 define_class!(
+    // SAFETY: NSButton has no special subclassing requirements, and we don't implement Drop.
+    #[unsafe(super(NSButton, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AfficheActionButton"]
+    /// A small button (×, quit, an app's row) that works on the first click in our never-key panel.
+    struct ActionButton;
+
+    impl ActionButton {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+    }
+);
+
+define_class!(
     // SAFETY: NSObject has no subclassing requirements; ivars are plain Copy data.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -90,6 +114,27 @@ define_class!(
             let tag: isize = unsafe { msg_send![sender, tag] };
             crate::controller::tile_clicked(*self.ivars(), tag as usize);
         }
+
+        #[unsafe(method(closeClicked:))]
+        fn close_clicked(&self, sender: Option<&NSButton>) {
+            if let Some(b) = sender {
+                crate::controller::close_clicked(*self.ivars(), b.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(appClicked:))]
+        fn app_clicked(&self, sender: Option<&NSButton>) {
+            if let Some(b) = sender {
+                crate::controller::app_clicked(*self.ivars(), b.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(quitClicked:))]
+        fn quit_clicked(&self, sender: Option<&NSButton>) {
+            if let Some(b) = sender {
+                crate::controller::quit_clicked(*self.ivars(), b.tag() as usize);
+            }
+        }
     }
 
     unsafe impl NSObjectProtocol for TileTarget {}
@@ -102,6 +147,8 @@ struct Tile {
     /// Accent-coloured rounded rect behind the tile; faded in and out to show selection.
     highlight: Retained<NSView>,
     thumb: Retained<NSImageView>,
+    /// Buttons shown only while the tile is selected.
+    controls: Vec<Retained<NSView>>,
 }
 
 pub struct Panel {
@@ -115,11 +162,13 @@ pub struct Panel {
     target: Retained<TileTarget>,
     kind: Kind,
     tiles: Vec<Tile>,
+    /// The app list and the Quit bar, rebuilt on every show.
+    extras: Vec<Retained<NSView>>,
     highlighted: Option<usize>,
     /// Pointer position when last checked; hover only counts if it has changed since.
     last_mouse: NSPoint,
-    /// Tiles per row in the current layout (for Up/Down keys).
-    cols: usize,
+    /// Tile frames in the current layout (for Up/Down keys).
+    frames: Vec<Frame>,
 }
 
 impl Panel {
@@ -138,6 +187,8 @@ impl Panel {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
+        // Appear and disappear at once: macOS would otherwise fade the panel in and out.
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         panel.setHidesOnDeactivate(false);
         panel.setFloatingPanel(true);
         panel.setBecomesKeyOnlyIfNeeded(true);
@@ -179,16 +230,16 @@ impl Panel {
             unsafe { msg_send![super(this), init] }
         };
 
-        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), highlighted: None, last_mouse: NSPoint::new(0.0, 0.0), cols: 1 }
+        Panel { mtm, panel, content, scroll, grid, target, kind, tiles: Vec::new(), extras: Vec::new(), highlighted: None, last_mouse: NSPoint::new(0.0, 0.0), frames: Vec::new() }
     }
 
     pub fn is_visible(&self) -> bool {
         self.panel.isVisible()
     }
 
-    /// Tiles per row.
-    pub fn cols(&self) -> usize {
-        self.cols
+    /// Tile frames, in window order.
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
     }
 
     pub fn frame(&self) -> NSRect {
@@ -197,47 +248,72 @@ impl Panel {
 
     pub fn hide(&mut self) {
         self.panel.orderOut(None);
+        self.clear();
+    }
+
+    fn clear(&mut self) {
         for tile in self.tiles.drain(..) {
             tile.container.removeFromSuperview();
+        }
+        for view in self.extras.drain(..) {
+            view.removeFromSuperview();
         }
     }
 
     /// Rebuild the tiles for `windows` and show the panel.
     pub fn show(&mut self, windows: &[WindowInfo], placement: Placement, highlight: Option<usize>) {
-        for tile in self.tiles.drain(..) {
-            tile.container.removeFromSuperview();
-        }
+        self.clear();
         let Some(screen) = screen_for(placement, self.mtm) else { return };
         let visible = screen.visibleFrame();
+        let buttons = settings::get(Setting::ShowButtons);
+        let pids: Vec<i32> = windows.iter().map(|w| w.pid).collect();
+        let apps = if buttons && self.kind == Kind::Switcher { grid::apps(&pids) } else { Vec::new() };
+        let side_w = if apps.is_empty() { 0.0 } else { SIDE_W };
+        let bar_h = if buttons && self.kind == Kind::Dock && !windows.is_empty() { BAR_H } else { 0.0 };
 
-        let max_cols = (((visible.size.width * 0.92) - 2.0 * PAD + GAP) / (TILE_W + GAP)).floor().max(1.0) as usize;
-        let cols = windows.len().clamp(1, max_cols);
-        self.cols = cols;
-        let rows = windows.len().div_ceil(cols).max(1);
-        let width = 2.0 * PAD + cols as f64 * TILE_W + (cols - 1) as f64 * GAP;
-        let rows_tall = |n: usize| 2.0 * PAD + n as f64 * TILE_H + (n - 1) as f64 * GAP;
+        let layout = grid::flat(windows.len(), visible.size.width * 0.92 - side_w);
         // The grid holds every row; the panel shows at most MAX_ROWS (and never more than
-        // fits on screen) and scrolls the rest.
-        let grid_height = rows_tall(rows);
-        let fit_rows = (((visible.size.height * 0.92) - 2.0 * PAD + GAP) / (TILE_H + GAP)).floor().max(1.0) as usize;
-        let height = rows_tall(rows.min(MAX_ROWS).min(fit_rows));
+        // fits on screen) and scrolls the rest. A long app list can make it taller.
+        let fit_height = visible.size.height * 0.92 - bar_h;
+        let cols = layout.tiles.iter().filter(|f| f.y == PAD).count().max(1);
+        let rows = windows.len().div_ceil(cols).max(1);
+        let fit_rows = ((fit_height - 2.0 * PAD + GAP) / (TILE_H + GAP)).floor().max(1.0) as usize;
+        let tiles_h = grid::rows_height(rows.min(MAX_ROWS).min(fit_rows));
+        let list_h = if apps.is_empty() { 0.0 } else { 2.0 * PAD + (apps.len() + 1) as f64 * ROW_H };
+        let body_h = tiles_h.max(list_h.min(fit_height));
+        let doc_h = layout.height.max(body_h);
+        let grid_w = layout.width;
+        let (width, height) = (grid_w + side_w, body_h + bar_h);
+        let flip = |f: Frame| NSRect::new(NSPoint::new(f.x, doc_h - f.y - f.h), NSSize::new(f.w, f.h));
 
-        for (i, w) in windows.iter().enumerate() {
-            let (row, col) = (i / cols, i % cols);
-            let x = PAD + col as f64 * (TILE_W + GAP);
-            let y = grid_height - PAD - (row + 1) as f64 * TILE_H - row as f64 * GAP;
-            let tile = self.make_tile(i, w, NSRect::new(NSPoint::new(x, y), NSSize::new(TILE_W, TILE_H)));
+        for (i, (w, f)) in windows.iter().zip(&layout.tiles).enumerate() {
+            let tile = self.make_tile(i, w, flip(*f), buttons);
             self.grid.addSubview(&tile.container);
             self.tiles.push(tile);
+        }
+        self.frames = layout.tiles;
+
+        if !apps.is_empty() {
+            let list = self.make_app_list(windows, &apps, NSRect::new(NSPoint::new(grid_w, 0.0), NSSize::new(SIDE_W, body_h)));
+            self.content.addSubview(&list);
+            self.extras.push(list);
+        }
+        if bar_h > 0.0 {
+            let owner = &windows[0].owner;
+            let b = self.text_button(&format!("Quit {owner}"), sel!(quitClicked:), 0);
+            let bw = b.frame().size.width;
+            b.setFrame(NSRect::new(NSPoint::new(width - PAD - bw, body_h + 4.0), NSSize::new(bw, 20.0)));
+            self.content.addSubview(&b);
+            self.extras.push(Retained::into_super(Retained::into_super(Retained::into_super(b))));
         }
 
         let origin = position(placement, NSSize::new(width, height), screen.frame(), visible);
         self.panel.setFrame_display(NSRect::new(origin, NSSize::new(width, height)), true);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)));
-        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)));
-        self.grid.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, grid_height)));
+        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(grid_w, body_h)));
+        self.grid.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(grid_w, doc_h)));
         // Start at the top row (the grid isn't flipped, so the top is at max y).
-        self.grid.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, grid_height - height), NSSize::new(width, height)));
+        self.grid.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, doc_h - body_h), NSSize::new(grid_w, body_h)));
         self.highlighted = None;
         self.last_mouse = NSEvent::mouseLocation();
         self.set_highlight_now(highlight);
@@ -252,23 +328,13 @@ impl Panel {
         moved
     }
 
-    /// Move the selection highlight, fading between tiles.
+    /// Move the selection highlight.
     pub fn set_highlight(&mut self, index: Option<usize>) {
-        if index == self.highlighted {
-            return;
+        // Instant, not faded: when Tab or an arrow is pressed repeatedly, any fade makes the
+        // selection lag behind the keys.
+        if index != self.highlighted {
+            self.set_highlight_now(index);
         }
-        NSAnimationContext::beginGrouping();
-        let ctx = NSAnimationContext::currentContext();
-        ctx.setDuration(0.12);
-        for (i, tile) in self.tiles.iter().enumerate() {
-            let target = if Some(i) == index { 1.0 } else { 0.0 };
-            if tile.highlight.alphaValue() != target {
-                tile.highlight.animator().setAlphaValue(target);
-            }
-        }
-        NSAnimationContext::endGrouping();
-        self.highlighted = index;
-        self.reveal(index);
     }
 
     /// Debug aid: render the panel's contents to a PNG (works without Screen Recording,
@@ -287,10 +353,13 @@ impl Panel {
         }
     }
 
-    /// Set the highlight without animating (used when the panel first appears).
+    /// Show the highlight (and the ×) on tile `index` only.
     fn set_highlight_now(&mut self, index: Option<usize>) {
         for (i, tile) in self.tiles.iter().enumerate() {
             tile.highlight.setAlphaValue(if Some(i) == index { 1.0 } else { 0.0 });
+            for c in &tile.controls {
+                c.setHidden(Some(i) != index);
+            }
         }
         self.highlighted = index;
         self.reveal(index);
@@ -313,7 +382,7 @@ impl Panel {
         }
     }
 
-    fn make_tile(&self, index: usize, w: &WindowInfo, frame: NSRect) -> Tile {
+    fn make_tile(&self, index: usize, w: &WindowInfo, frame: NSRect, buttons: bool) -> Tile {
         let mtm = self.mtm;
         let size = frame.size;
 
@@ -377,7 +446,9 @@ impl Panel {
             format!("{} — {}", w.owner, w.title)
         };
         let label = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
-        label.setFrame(NSRect::new(NSPoint::new(8.0 + ICON + 6.0, size.height - 6.0 - ICON / 2.0 - 9.0), NSSize::new(size.width - ICON - 22.0, 18.0)));
+        let control_count = if buttons { 1 } else { 0 };
+        let label_w = size.width - ICON - 22.0 - control_count as f64 * (CONTROL + 2.0);
+        label.setFrame(NSRect::new(NSPoint::new(8.0 + ICON + 6.0, size.height - 6.0 - ICON / 2.0 - 9.0), NSSize::new(label_w, 18.0)));
         label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         label.setTextColor(Some(&NSColor::whiteColor()));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -414,7 +485,156 @@ impl Panel {
         }
         inner.addSubview(&button);
 
-        Tile { window_id: w.id, container: inner, highlight, thumb }
+        // × at the right of the title row, on top of the tile-wide button so it gets its own clicks.
+        let mut controls: Vec<Retained<NSView>> = Vec::new();
+        if buttons {
+            let y = size.height - 6.0 - ICON / 2.0 - CONTROL / 2.0;
+            let frame = NSRect::new(NSPoint::new(size.width - 8.0 - CONTROL, y), NSSize::new(CONTROL, CONTROL));
+            let b = self.symbol_button("xmark.circle.fill", "Close window (W)", sel!(closeClicked:), index, frame);
+            b.setHidden(true);
+            inner.addSubview(&b);
+            controls.push(Retained::into_super(Retained::into_super(Retained::into_super(b))));
+        }
+
+        Tile { window_id: w.id, container: inner, highlight, thumb, controls }
+    }
+
+    fn symbol_button(&self, symbol: &str, tip: &str, action: objc2::runtime::Sel, tag: usize, frame: NSRect) -> Retained<ActionButton> {
+        // SAFETY: NSButton's designated initialiser.
+        let b: Retained<ActionButton> = unsafe { msg_send![ActionButton::alloc(self.mtm), initWithFrame: frame] };
+        b.setBordered(false);
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&NSString::from_str(tip)));
+        b.setImage(image.as_deref());
+        b.setImagePosition(NSCellImagePosition::ImageOnly);
+        b.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        b.setContentTintColor(Some(&NSColor::whiteColor()));
+        b.setToolTip(Some(&NSString::from_str(tip)));
+        self.wire(&b, action, tag);
+        b
+    }
+
+    /// A small rounded text button (the Dock preview's "Quit …").
+    fn text_button(&self, title: &str, action: objc2::runtime::Sel, tag: usize) -> Retained<ActionButton> {
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(10.0, 20.0));
+        // SAFETY: NSButton's designated initialiser.
+        let b: Retained<ActionButton> = unsafe { msg_send![ActionButton::alloc(self.mtm), initWithFrame: frame] };
+        b.setBordered(false);
+        let font = NSFont::systemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightMedium });
+        // SAFETY: reading AppKit-exported attribute-name constants.
+        let (k_font, k_color) = unsafe { (objc2_app_kit::NSFontAttributeName, objc2_app_kit::NSForegroundColorAttributeName) };
+        let white = NSColor::whiteColor();
+        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(&[k_font, k_color], &[font.as_ref(), white.as_ref()]);
+        // SAFETY: the attributes dictionary uses documented keys with values of the right types.
+        let title = unsafe {
+            NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(title), Some(&attrs))
+        };
+        b.setAttributedTitle(&title);
+        b.sizeToFit();
+        let fitted = b.frame().size.width;
+        b.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(fitted + 14.0, 20.0)));
+        b.setWantsLayer(true);
+        if let Some(layer) = b.layer() {
+            let color = NSColor::whiteColor().colorWithAlphaComponent(0.14).CGColor();
+            // SAFETY: standard CALayer properties; the layer retains the colour.
+            unsafe {
+                let _: () = msg_send![&*layer, setBackgroundColor: &*color];
+                let _: () = msg_send![&*layer, setCornerRadius: 5.0f64];
+            }
+        }
+        self.wire(&b, action, tag);
+        b
+    }
+
+    fn wire(&self, b: &ActionButton, action: objc2::runtime::Sel, tag: usize) {
+        b.setTag(tag as isize);
+        // SAFETY: the target outlives the button (both owned by this Panel), and the selector
+        // exists on TileTarget.
+        unsafe {
+            b.setTarget(Some(&self.target));
+            b.setAction(Some(action));
+        }
+    }
+
+    /// The switcher's list of apps: a divider, an "Apps" title, then one row per app (icon,
+    /// name, window count, quit). Clicking a row selects the app's most recent window.
+    /// Scrolls if there are more apps than fit.
+    fn make_app_list(&self, windows: &[WindowInfo], apps: &[(usize, usize)], frame: NSRect) -> Retained<NSView> {
+        let mtm = self.mtm;
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        let w = frame.size.width;
+        let doc_h = (2.0 * PAD + (apps.len() + 1) as f64 * ROW_H).max(frame.size.height);
+        let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, doc_h)));
+
+        let divider = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, PAD), NSSize::new(1.0, doc_h - 2.0 * PAD)));
+        divider.setWantsLayer(true);
+        if let Some(layer) = divider.layer() {
+            let color = NSColor::whiteColor().colorWithAlphaComponent(0.12).CGColor();
+            // SAFETY: standard CALayer property; the layer retains the colour.
+            unsafe { let _: () = msg_send![&*layer, setBackgroundColor: &*color]; }
+        }
+        doc.addSubview(&divider);
+
+        let left = 12.0;
+        let right = w - PAD;
+        let mut top = doc_h - PAD;
+        let title = NSTextField::labelWithString(&NSString::from_str("Apps"), mtm);
+        title.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        title.setTextColor(Some(&NSColor::whiteColor().colorWithAlphaComponent(0.5)));
+        title.setFrame(NSRect::new(NSPoint::new(left, top - ROW_H / 2.0 - 7.0), NSSize::new(right - left, 14.0)));
+        doc.addSubview(&title);
+        top -= ROW_H;
+
+        for &(first, count) in apps {
+            let app = &windows[first];
+            let y = top - ROW_H;
+            let mid = y + ROW_H / 2.0;
+            // The whole row selects the app's most recent window.
+            let row = NSRect::new(NSPoint::new(left - 4.0, y), NSSize::new(right - left + 4.0, ROW_H));
+            // SAFETY: NSButton's designated initialiser.
+            let pick: Retained<ActionButton> = unsafe { msg_send![ActionButton::alloc(mtm), initWithFrame: row] };
+            pick.setTransparent(true);
+            self.wire(&pick, sel!(appClicked:), first);
+            doc.addSubview(&pick);
+
+            let icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::new(left, mid - 9.0), NSSize::new(18.0, 18.0)));
+            icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            icon.setImage(NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).and_then(|a| a.icon()).as_deref());
+            doc.addSubview(&icon);
+
+            let quit_x = right - CONTROL;
+            let count_label = NSTextField::labelWithString(&NSString::from_str(&count.to_string()), mtm);
+            count_label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+            count_label.setTextColor(Some(&NSColor::whiteColor().colorWithAlphaComponent(0.5)));
+            count_label.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+            count_label.setFrame(NSRect::new(NSPoint::new(quit_x - 30.0, mid - 8.0), NSSize::new(24.0, 16.0)));
+            doc.addSubview(&count_label);
+
+            let name = NSTextField::labelWithString(&NSString::from_str(&app.owner), mtm);
+            name.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+            name.setTextColor(Some(&NSColor::whiteColor()));
+            name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            let name_x = left + 18.0 + 8.0;
+            name.setFrame(NSRect::new(NSPoint::new(name_x, mid - 8.5), NSSize::new(quit_x - 32.0 - name_x, 17.0)));
+            doc.addSubview(&name);
+
+            let quit = self.symbol_button(
+                "power.circle.fill",
+                &format!("Quit {}", app.owner),
+                sel!(quitClicked:),
+                first,
+                NSRect::new(NSPoint::new(quit_x, mid - CONTROL / 2.0), NSSize::new(CONTROL, CONTROL)),
+            );
+            quit.setContentTintColor(Some(&NSColor::whiteColor().colorWithAlphaComponent(0.75)));
+            doc.addSubview(&quit);
+            top = y;
+        }
+
+        scroll.setDocumentView(Some(&doc));
+        doc.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, doc_h - frame.size.height), frame.size));
+        Retained::into_super(scroll)
     }
 }
 

@@ -1,6 +1,6 @@
 //! A CoreGraphics event tap: sees every key press system-wide (needs Accessibility permission)
 //! and can swallow the ones that belong to the switcher (Option-Tab, Option-`, and the
-//! navigation keys while it is open) or to window snapping (⌃⌥← ⌃⌥→ ⌃⌥↩ ⌃⌥O).
+//! navigation, W and Q keys while it is open) or to window snapping (⌃⌥← ⌃⌥→ ⌃⌥↩ ⌃⌥O).
 //!
 //! The tap is attached to the main run loop, so the callback always runs on the main thread.
 
@@ -27,6 +27,8 @@ const KEY_RIGHT: i64 = 124;
 const KEY_DOWN: i64 = 125;
 const KEY_UP: i64 = 126;
 const KEY_O: i64 = 31;
+const KEY_W: i64 = 13;
+const KEY_Q: i64 = 12;
 
 thread_local! {
     static TAP: RefCell<Option<CFRetained<CFMachPort>>> = const { RefCell::new(None) };
@@ -130,6 +132,9 @@ fn key_down(code: i64, flags: CGEventFlags) -> Option<KeyEvent> {
         KEY_GRAVE => Some(if shift { KeyEvent::ShiftGrave } else { KeyEvent::Grave }),
         KEY_RETURN | KEY_ENTER => Some(KeyEvent::Return),
         KEY_ESCAPE => Some(KeyEvent::Escape),
+        // Only acted on while the switcher is open; otherwise ⌥W and ⌥Q type as usual.
+        KEY_W if !flags.contains(CGEventFlags::MaskCommand) => Some(KeyEvent::Close),
+        KEY_Q if !flags.contains(CGEventFlags::MaskCommand) => Some(KeyEvent::Quit),
         KEY_LEFT => arrow(KeyEvent::Left),
         KEY_RIGHT => arrow(KeyEvent::Right),
         KEY_UP => arrow(KeyEvent::Up),

@@ -42,6 +42,11 @@ define_class!(
             login::set_enabled(!login::enabled());
         }
 
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _sender: Option<&AnyObject>) {
+            crate::settings::show(self.mtm());
+        }
+
         #[unsafe(method(showAbout:))]
         fn show_about(&self, _sender: Option<&AnyObject>) {
             show_about(self.mtm());
@@ -126,6 +131,10 @@ pub fn run() {
     // SAFETY (both): `controller` lives for the app's lifetime and has these methods.
     unsafe { about.setTarget(Some(&controller)) };
     menu.addItem(&about);
+    let settings_item = item(mtm, "Settings…", Some(sel!(showSettings:)), ",");
+    // SAFETY: `controller` lives for the app's lifetime and has this method.
+    unsafe { settings_item.setTarget(Some(&controller)) };
+    menu.addItem(&settings_item);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     let login_item = item(mtm, "Open at Login", Some(sel!(toggleLogin:)), "");
     unsafe { login_item.setTarget(Some(&controller)) };
@@ -147,7 +156,9 @@ pub fn run() {
     menu.addItem(&request);
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    for hint in ["⌥⇥  switch windows", "⌥`  switch this app's windows", "Hover a Dock icon for previews",
+    for hint in ["⌥⇥  switch windows", "⌥`  switch this app's windows",
+        "While switching: W closes a window, Q quits its app",
+        "Hover a Dock icon for previews",
         "⌃⌥← ⌃⌥→  snap to half; again for wide",
         "⌃⌥↩  maximize",
         "⌃⌥O  overlap the two front windows",

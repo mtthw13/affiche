@@ -12,7 +12,8 @@ use crate::eventtap::{self, Key};
 use crate::hotkey::{Action, State, SwitcherState};
 use crate::ui::{self, Kind, Panel, Placement};
 use crate::windows::{self, WindowInfo};
-use crate::{dock, focus, recency, thumbs};
+use crate::settings::{self, Setting};
+use crate::{closing, dock, focus, recency, thumbs};
 
 /// How long the pointer may be away from both the Dock icon and the preview before it hides.
 const DOCK_GRACE_TICKS: u32 = 2;
@@ -118,7 +119,7 @@ impl Controller {
             self.switcher_windows = list;
         }
         let was_showing = self.machine.state != State::Idle;
-        let action = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.cols());
+        let action = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.frames());
         match action {
             Action::None => {}
             Action::Highlight(i) => {
@@ -137,6 +138,8 @@ impl Controller {
                 }
             }
             Action::Cancel => self.switcher.hide(),
+            Action::Close(i) => self.close_window(Kind::Switcher, i),
+            Action::Quit(i) => self.quit_app(Kind::Switcher, i),
         }
         let swallow = matches!(key, Key::Down(..)) && (was_showing || action != Action::None);
         if swallow && let Key::Down(_, code) = key {
@@ -184,6 +187,80 @@ pub fn tile_hovered(kind: Kind, index: usize) {
             }
         }
     });
+}
+
+// ---------- Closing windows and quitting apps ----------
+
+pub fn close_clicked(kind: Kind, index: usize) {
+    with(|c| c.close_window(kind, index));
+}
+
+/// An app's name in the switcher's app list: select that app's most recent window.
+pub fn app_clicked(kind: Kind, index: usize) {
+    with(|c| {
+        if kind == Kind::Switcher && index < c.switcher_windows.len() {
+            c.machine.select(index);
+            c.switcher.set_highlight(Some(index));
+        }
+    });
+}
+
+pub fn quit_clicked(kind: Kind, index: usize) {
+    with(|c| c.quit_app(kind, index));
+}
+
+impl Controller {
+    fn list(&mut self, kind: Kind) -> &mut Vec<WindowInfo> {
+        match kind {
+            Kind::Switcher => &mut self.switcher_windows,
+            Kind::Dock => &mut self.dock_windows,
+        }
+    }
+
+    fn close_window(&mut self, kind: Kind, index: usize) {
+        let Some(w) = self.list(kind).get(index).cloned() else { return };
+        closing::close_window(&w);
+        self.list(kind).retain(|o| o.id != w.id);
+        if settings::get(Setting::QuitWithLastWindow) && !closing::has_other_windows(w.pid, &[w.id]) {
+            closing::quit_app(w.pid);
+            self.list(kind).retain(|o| o.pid != w.pid);
+        }
+        self.after_removal(kind, index);
+    }
+
+    fn quit_app(&mut self, kind: Kind, index: usize) {
+        let Some(pid) = self.list(kind).get(index).map(|w| w.pid) else { return };
+        closing::quit_app(pid);
+        self.list(kind).retain(|w| w.pid != pid);
+        self.after_removal(kind, index);
+    }
+
+    /// Redraw a panel after windows left it, keeping the selection near where it was.
+    /// (An app may still keep a window open, e.g. to ask about unsaved changes; it shows up
+    /// again the next time the panel opens.)
+    fn after_removal(&mut self, kind: Kind, index: usize) {
+        match kind {
+            Kind::Switcher => {
+                if self.switcher_windows.is_empty() {
+                    self.machine.reset();
+                    self.switcher.hide();
+                    return;
+                }
+                let i = index.min(self.switcher_windows.len() - 1);
+                self.machine.select(i);
+                self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+            }
+            Kind::Dock => {
+                let (Some(item), false) = (self.dock_item, self.dock_windows.is_empty()) else {
+                    self.dock.hide();
+                    self.dock_app = None;
+                    return;
+                };
+                let i = index.min(self.dock_windows.len() - 1);
+                self.dock.show(&self.dock_windows, Placement::NearDock(item), Some(i));
+            }
+        }
+    }
 }
 
 fn thumbnail_ready(id: u32, image: &NSImage) {

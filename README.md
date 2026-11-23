@@ -7,6 +7,12 @@ A small macOS menu-bar app, written in Rust, that does two jobs:
   Tab or → moves forward, Shift-Tab or ← back, ↑ ↓ move a row; releasing ⌥ or pressing Return
   switches, Esc cancels. You can also click a tile. ⌥\` does the same for the front app's windows only.
 - **Dock previews:** rest the pointer on a Dock icon to see that app's windows; click one to focus it.
+- **Closing and quitting:** the selected tile has a × to close that window. The switcher lists its
+  apps on the right, in order of use, each with a window count and a quit button; clicking an app
+  selects its most recent window. While switching, W closes the selected window and Q quits its
+  app. The Dock preview has a Quit button above its tiles.
+- **Settings** (◧ → Settings…, ⌘,): show close and quit buttons, quit an app when you close its
+  last window from Affiche, Open at Login.
 - **Window snapping:** ⌃⌥← and ⌃⌥→ put the focused window in the left or right half of its screen;
   press again for a wide (80%) layout on that side. ⌃⌥↩ maximizes. Dragging a window to the left,
   right or top edge of a screen shows where it will land and snaps it on release.
@@ -38,8 +44,9 @@ that one. You only need to do this once.
 
 ## Known limits
 
-- No settings window by design (shortcut, tile size and theme are fixed). The menu has
-  Open at Login (on by default) and About.
+- The shortcuts, tile size and theme are fixed.
+- Closing presses the window's own close button, so apps still ask about unsaved changes. The
+  tile disappears straight away; a window that stays open reappears the next time you open the panel.
 - Windows on other Spaces are found through private window-server calls (the same ones AltTab
   uses); if a future macOS removes them, Affiche falls back to the current Space.
 
@@ -53,7 +60,10 @@ that one. You only need to do this once.
 | `src/skylight.rs` | Private window-server calls: Spaces, other-Space windows, focusing |
 | `src/recency.rs` | Most-recently-used window order |
 | `src/thumbs.rs` | Window thumbnails via ScreenCaptureKit, cached |
-| `src/ui.rs` | The floating panel of tiles, shared by both features |
+| `src/ui.rs` | The floating panel of tiles (plus the app list or Quit bar), shared by both features |
+| `src/grid.rs` | Tile layout, ↑ ↓ navigation, the switcher's app list (pure, unit-tested) |
+| `src/closing.rs` | Closes windows (via their close button) and quits apps |
+| `src/settings.rs` | Stored settings and the Settings window |
 | `src/layout.rs` | Snapping maths: halves, wide, edge zones (pure, unit-tested) |
 | `src/snap.rs` | Moves windows for the snapping shortcuts and edge drags |
 | `src/dock.rs` | Detects the hovered Dock icon via Accessibility |
