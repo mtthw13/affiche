@@ -7,7 +7,7 @@
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::{AXError, AXUIElement};
 
-use crate::ax;
+use crate::{ax, recency};
 use crate::windows::WindowInfo;
 
 unsafe extern "C" {
@@ -15,6 +15,7 @@ unsafe extern "C" {
 }
 
 pub fn focus(w: &WindowInfo) {
+    recency::touch(w.id);
     // SAFETY: creating an AX element for a pid is always allowed; it's just a handle.
     let app = unsafe { AXUIElement::new_application(w.pid) };
     for win in ax::elements(&app, "AXWindows") {

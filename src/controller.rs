@@ -12,7 +12,7 @@ use crate::eventtap::{self, Key};
 use crate::hotkey::{Action, KeyEvent, State, SwitcherState};
 use crate::ui::{self, Kind, Panel, Placement};
 use crate::windows::{self, WindowInfo};
-use crate::{dock, focus, thumbs};
+use crate::{dock, focus, recency, thumbs};
 
 /// How long the pointer may be away from both the Dock icon and the preview before it hides.
 const DOCK_GRACE_TICKS: u32 = 2;
@@ -54,6 +54,7 @@ pub fn start(mtm: MainThreadMarker) {
     };
     CONTROLLER.with(|cell| *cell.borrow_mut() = Some(c));
 
+    recency::start(&windows::list_windows());
     install_inputs();
     // Retry every 2 s: permissions may be granted later, and the Dock may be relaunched.
     schedule(2.0, install_inputs);
@@ -98,7 +99,9 @@ impl Controller {
             && self.machine.state == State::Idle
             && self.machine.option_held;
         if opening {
-            self.switcher_windows = windows::list_windows();
+            let mut list = windows::list_windows();
+            recency::sort(&mut list);
+            self.switcher_windows = list;
         }
         let was_showing = self.machine.state != State::Idle;
         let action = self.machine.on_event(ev, self.switcher_windows.len());
@@ -194,14 +197,15 @@ impl Controller {
             return;
         }
         let pids = dock::pids_for(&hovered.app_path);
-        let list: Vec<WindowInfo> = windows::list_windows().into_iter().filter(|w| pids.contains(&w.pid)).collect();
+        let mut list: Vec<WindowInfo> = windows::list_windows().into_iter().filter(|w| pids.contains(&w.pid)).collect();
+        recency::sort(&mut list);
         if list.is_empty() {
             self.dock.hide();
             self.dock_app = None;
             return;
         }
         let item = ax_to_cocoa(hovered.frame, self.mtm);
-        // Start on the top-left tile (the app's frontmost window), like the switcher's default.
+        // Start on the top-left tile (the app's most recently used window), like the switcher's default.
         self.dock.show(&list, Placement::NearDock(item), Some(0));
         thumbs::refresh(list.iter().map(|w| w.id).collect(), thumbnail_ready);
         self.dock_windows = list;

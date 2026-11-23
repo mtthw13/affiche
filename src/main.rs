@@ -9,6 +9,7 @@ mod eventtap;
 mod focus;
 mod hotkey;
 mod permissions;
+mod recency;
 mod thumbs;
 mod ui;
 mod windows;
