@@ -28,3 +28,18 @@ bindings only. Written in Rust (objc2 crates).
   Found on the MacBook Pro on 2026-11-24; the log says when Secure Keyboard Entry is on.
 - `open -n -a Affiche --args --press-option-tab 2500` presses Option-Tab from a script (the
   agent shell itself may not post keys).
+
+## Versions and features (since 2026-11-24)
+- The version is written in one place, `Cargo.toml`. `scripts/make-app.sh` copies it into the app
+  and uses the number of commits as the build number. About and the first log line show the
+  version and the git commit (a trailing `+` means uncommitted changes were built in).
+- Numbering: 0.x. A new feature raises the middle number (0.5.0), a fix the last (0.4.1).
+- To release: move the "Unreleased" entries in `CHANGELOG.md` under a new version heading, set
+  that version in `Cargo.toml`, commit, then `git tag v0.5.0`.
+- Every change the user would notice gets a line under "Unreleased" in `CHANGELOG.md`, in plain
+  language, in the same commit.
+- One branch per feature; merge to `main` only after the user has tried it on the MacBook Pro.
+  `main` is the build the user runs.
+- A feature that is unfinished or risky ships behind a switch in Settings, off by default.
+- Backlog: GitHub Issues on mtthw13/affiche, labelled `feature` or `bug` (not set up yet: the
+  Mini had no GitHub access on 2026-11-24).

@@ -20,8 +20,8 @@ const TAG_SCREEN: isize = 2;
 const TAG_LOGIN: isize = 3;
 const TAG_SECURE: isize = 4;
 
-const CREDITS: &str = "No network code: no updater, crash reporter or telemetry.\n\
-    Built on the objc2 crates (MIT or Apache-2.0).";
+const CREDITS: &str = concat!("Build ", env!("AFFICHE_COMMIT"), "\n", "No network code: no updater, crash reporter or telemetry.\n\
+    Built on the objc2 crates (MIT or Apache-2.0).");
 
 define_class!(
     // SAFETY: NSObject has no special subclassing requirements, and we don't implement Drop.

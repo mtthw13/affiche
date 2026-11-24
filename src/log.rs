@@ -37,7 +37,7 @@ pub fn init() {
         line(format!("PANIC: {info}"));
         default(info);
     }));
-    line(format!("started (version {})", env!("CARGO_PKG_VERSION")));
+    line(format!("started (version {}, build {})", env!("CARGO_PKG_VERSION"), env!("AFFICHE_COMMIT")));
 }
 
 /// Append one line, with the time (UTC).

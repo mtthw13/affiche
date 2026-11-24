@@ -42,6 +42,11 @@ that one. You only need to do this once.
 | Device Control and Data Access (Accessibility) | To see Option-Tab key presses, to see which Dock icon the pointer is over, and to focus windows |
 | Screen & System Audio Recording | To read window titles and capture window thumbnails |
 
+## Versions
+
+The version lives in `Cargo.toml`; [CHANGELOG.md](CHANGELOG.md) lists what changed in each one.
+About Affiche shows the version and the exact build.
+
 ## Known limits
 
 - The shortcuts, tile size and theme are fixed.
