@@ -41,5 +41,5 @@ bindings only. Written in Rust (objc2 crates).
 - One branch per feature; merge to `main` only after the user has tried it on the MacBook Pro.
   `main` is the build the user runs.
 - A feature that is unfinished or risky ships behind a switch in Settings, off by default.
-- Backlog: GitHub Issues on mtthw13/affiche, labelled `feature` or `bug` (not set up yet: the
-  Mini had no GitHub access on 2026-11-24).
+- Backlog: GitHub Issues on mtthw13/affiche, labelled `feature` or `bug`. The Mini reaches
+  GitHub through the GitHub CLI (`/opt/homebrew/bin/gh`, logged in on 2026-11-24).
