@@ -8,10 +8,17 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::AXUIElement;
 
 use crate::windows::{self, WindowInfo, WindowState};
-use crate::{ax, recency, skylight};
+use crate::{ax, model, recency, skylight};
 
+/// Focus `w`. Returns at once: the work, which waits on the window's app, happens on the
+/// commands thread.
 pub fn focus(w: &WindowInfo) {
     recency::touch(w.id);
+    let w = w.clone();
+    model::run_later(move || focus_now(&w));
+}
+
+fn focus_now(w: &WindowInfo) {
     let running = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid);
     if w.state == WindowState::Hidden
         && let Some(app) = &running

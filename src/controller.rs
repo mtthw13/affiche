@@ -1,7 +1,11 @@
 //! Glue between the inputs (event tap, Dock observer, clicks, timers) and the two panels.
 //! Everything here runs on the main thread, so state lives in a `thread_local`.
+//!
+//! Nothing here waits on another app. Panels open from the window list `model.rs` keeps in
+//! memory, and are corrected a moment later (`model_updated`) if that list had gone stale.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -11,18 +15,33 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSTimer};
 use crate::eventtap::{self, Key};
 use crate::hotkey::{Action, State, SwitcherState};
 use crate::ui::{self, Kind, Panel, Placement};
-use crate::windows::{self, WindowInfo};
+use crate::windows::WindowInfo;
 use crate::settings::{self, Setting};
-use crate::{closing, dock, focus, recency, thumbs};
+use crate::{ax, closing, dock, focus, log, model, recency, thumbs};
 
 /// How long the pointer may be away from both the Dock icon and the preview before it hides.
 const DOCK_GRACE_TICKS: u32 = 2;
+/// How long a window we closed (or an app we quit) stays out of the panels while it is still
+/// going away. One that is still there after this (it asked about unsaved changes) comes back.
+const CLOSING_GRACE: Duration = Duration::from_secs(5);
+
+/// Which windows the switcher is showing.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// ⌥Tab: every window.
+    All,
+    /// ⌥`: the windows of the app that was frontmost when it opened.
+    App(Option<i32>),
+}
 
 struct Controller {
     mtm: MainThreadMarker,
     machine: SwitcherState,
     switcher: Panel,
     switcher_windows: Vec<WindowInfo>,
+    switcher_scope: Scope,
+    /// The selection is still the one the switcher opened with (no Tab, arrow or hover since).
+    switcher_untouched: bool,
     /// Key codes whose key-down we swallowed, so we swallow the matching key-up too.
     swallowed: Vec<i64>,
     dock: Panel,
@@ -30,6 +49,16 @@ struct Controller {
     dock_app: Option<std::path::PathBuf>,
     dock_item: Option<NSRect>,
     dock_away_ticks: u32,
+    /// Windows we asked to close and apps we asked to quit, and when.
+    closed: Vec<(u32, Instant)>,
+    quitting: Vec<(i32, Instant)>,
+    /// How many times the switcher has opened (the first two are timed in the log).
+    switcher_opens: u32,
+    /// "Quit with last window": apps to quit if they turn out to have no other window, once
+    /// the window list has been read after the given request (see `model::request`).
+    pending_quit: Vec<(i32, u64)>,
+    /// Option-Tab was pressed before the first window list existed: open as soon as it does.
+    open_when_listed: bool,
 }
 
 thread_local! {
@@ -46,36 +75,95 @@ pub fn start(mtm: MainThreadMarker) {
         machine: SwitcherState::new(),
         switcher: Panel::new(mtm, Kind::Switcher),
         switcher_windows: Vec::new(),
+        switcher_scope: Scope::All,
+        switcher_untouched: true,
         swallowed: Vec::new(),
         dock: Panel::new(mtm, Kind::Dock),
         dock_windows: Vec::new(),
         dock_app: None,
         dock_item: None,
         dock_away_ticks: 0,
+        switcher_opens: 0,
+        closed: Vec::new(),
+        quitting: Vec::new(),
+        pending_quit: Vec::new(),
+        open_when_listed: false,
     };
     CONTROLLER.with(|cell| *cell.borrow_mut() = Some(c));
+    let began = Instant::now();
 
+    ax::set_global_timeout();
     recency::start();
+    model::start();
     crate::snap::start(mtm);
+    crate::carbonkeys::install();
     install_inputs();
     // Retry every 2 s: permissions may be granted later, and the Dock may be relaunched.
     schedule(2.0, install_inputs);
     // Watch the pointer while a Dock preview is up.
     schedule(0.15, dock_tick);
+    schedule(0.1, option_watch);
+    // Safety net: the window list is refreshed when something changes, and once a minute anyway.
+    schedule(60.0, || {
+        model::request(false);
+    });
+    log::line(format!("start-up: ready for keys {} ms after launch ({} ms of it setting up inputs)", log::since_launch().as_millis(), began.elapsed().as_millis()));
 }
 
 fn schedule(seconds: f64, f: fn()) {
-    let block = RcBlock::new(move |_timer| f());
+    let block = RcBlock::new(move |_timer| {
+        log::guard("a timer", f);
+    });
     // SAFETY: the run loop retains the timer, and the timer retains the block.
     unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, true, &block) };
 }
 
 fn install_inputs() {
     if !crate::permissions::accessibility_granted() {
+        eventtap::waiting_for_permission();
         return;
     }
     eventtap::install();
+    eventtap::watch_secure_input();
     dock::ensure_installed();
+}
+
+/// Option-Tab or Option-` arrived as a system hotkey (`carbonkeys.rs`) because the key tap
+/// could not see it. Option's release is then noticed by `option_watch`.
+pub fn hotkey_pressed(ev: crate::hotkey::KeyEvent) {
+    const NO_KEY_CODE: i64 = -1;
+    with(|c| {
+        c.on_key(Key::Modifier(crate::hotkey::KeyEvent::OptionDown));
+        c.on_key(Key::Down(ev, NO_KEY_CODE));
+        // No key-up will come through the tap for this press.
+        c.swallowed.retain(|&k| k != NO_KEY_CODE);
+    });
+}
+
+/// For the log: what the switcher knows at this moment.
+pub fn describe() -> String {
+    with(|c| {
+        format!(
+            "option held: {}, state: {:?}, windows listed: {}, windows for the switcher: {}",
+            c.machine.option_held,
+            c.machine.state,
+            model::snapshot().len(),
+            c.switcher_windows.len()
+        )
+    })
+    .unwrap_or_else(|| "busy".into())
+}
+
+/// Option's release can go unseen, like its press. If the switcher is open and Option is in
+/// fact up, act as if it had just been released.
+fn option_watch() {
+    with(|c| {
+        if c.machine.state != State::Idle && !eventtap::option_down_now() {
+            c.on_key(Key::Modifier(crate::hotkey::KeyEvent::OptionUp));
+        }
+        // Also covers the switcher closing by a click or because its windows went away.
+        crate::carbonkeys::set_navigation(c.machine.state != State::Idle);
+    });
 }
 
 // ---------- Option-Tab switcher ----------
@@ -85,8 +173,27 @@ pub fn on_key(key: Key) -> bool {
     with(|c| c.on_key(key)).unwrap_or(false)
 }
 
+/// The key tap was off for a while and missed key presses. `option_held` is the truth now.
+pub fn keys_resynced(option_held: bool) {
+    with(|c| {
+        c.swallowed.clear();
+        c.machine.option_held = option_held;
+        if !option_held && c.machine.state != State::Idle {
+            // Option was released while we weren't looking: close without switching.
+            c.machine.reset();
+            c.switcher.hide();
+        }
+    });
+}
+
 impl Controller {
     fn on_key(&mut self, key: Key) -> bool {
+        let swallow = self.handle_key(key);
+        crate::carbonkeys::set_navigation(self.machine.state != State::Idle);
+        swallow
+    }
+
+    fn handle_key(&mut self, key: Key) -> bool {
         let ev = match key {
             Key::Up(code) => {
                 if let Some(i) = self.swallowed.iter().position(|&k| k == code) {
@@ -109,14 +216,24 @@ impl Controller {
         };
         let opening = ev.opens() && self.machine.state == State::Idle && self.machine.option_held;
         if opening {
-            let mut list = windows::list_windows();
-            if ev.is_grave() {
+            self.switcher_scope = if ev.is_grave() {
                 // ⌥`: only the front app's windows.
-                let front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
-                list.retain(|w| Some(w.pid) == front);
+                Scope::App(NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()))
+            } else {
+                Scope::All
+            };
+            self.switcher_untouched = true;
+            // Open from memory now; `model_updated` corrects the panel if the list was stale.
+            self.switcher_windows = self.switcher_list(model::snapshot());
+            if model::request(true) > 0 && model::covered() == 0 {
+                log::line(format!("Option-Tab pressed {} ms after launch, before the first window list was ready; opening when it is", log::since_launch().as_millis()));
+                // Nothing to show yet: keep the key and open from `model_updated`.
+                self.open_when_listed = true;
+                if let Key::Down(_, code) = key {
+                    self.swallowed.push(code);
+                }
+                return true;
             }
-            recency::sort(&mut list);
-            self.switcher_windows = list;
         }
         let was_showing = self.machine.state != State::Idle;
         let action = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.frames());
@@ -124,11 +241,10 @@ impl Controller {
             Action::None => {}
             Action::Highlight(i) => {
                 if self.switcher.is_visible() {
+                    self.switcher_untouched = false;
                     self.switcher.set_highlight(Some(i));
                 } else {
-                    self.dock.hide();
-                    self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
-                    thumbs::refresh(self.switcher_windows.iter().map(|w| w.id).collect(), thumbnail_ready);
+                    self.show_switcher(i);
                 }
             }
             Action::Activate(i) => {
@@ -146,6 +262,37 @@ impl Controller {
             self.swallowed.push(code);
         }
         swallow
+    }
+
+    /// Put the switcher on screen with `switcher_windows`, tile `i` selected.
+    fn show_switcher(&mut self, i: usize) {
+        self.dock.hide();
+        let began = Instant::now();
+        self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+        self.switcher_opens += 1;
+        if self.switcher_opens <= 2 {
+            log::line(format!(
+                "switcher open #{}: {} windows, panel built in {} ms, {} ms after launch",
+                self.switcher_opens,
+                self.switcher_windows.len(),
+                began.elapsed().as_millis(),
+                log::since_launch().as_millis()
+            ));
+        }
+        thumbs::refresh(self.switcher_windows.iter().map(|w| w.id).collect(), thumbnail_ready);
+    }
+
+    /// The first window list arrived after Option-Tab was pressed. Open now if Option is
+    /// still down; if it was let go in the meantime, the press is forgotten.
+    fn open_late(&mut self) {
+        if self.machine.state != State::Idle || !self.machine.option_held {
+            return;
+        }
+        self.switcher_windows = self.switcher_list(model::snapshot());
+        let ev = crate::hotkey::KeyEvent::Tab;
+        if let Action::Highlight(i) = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.frames()) {
+            self.show_switcher(i);
+        }
     }
 }
 
@@ -177,6 +324,7 @@ pub fn tile_hovered(kind: Kind, index: usize) {
     with(|c| match kind {
         Kind::Switcher => {
             if c.switcher.pointer_moved() {
+                c.switcher_untouched = false;
                 c.machine.select(index);
                 c.switcher.set_highlight(Some(index));
             }
@@ -199,6 +347,7 @@ pub fn close_clicked(kind: Kind, index: usize) {
 pub fn app_clicked(kind: Kind, index: usize) {
     with(|c| {
         if kind == Kind::Switcher && index < c.switcher_windows.len() {
+            c.switcher_untouched = false;
             c.machine.select(index);
             c.switcher.set_highlight(Some(index));
         }
@@ -220,10 +369,12 @@ impl Controller {
     fn close_window(&mut self, kind: Kind, index: usize) {
         let Some(w) = self.list(kind).get(index).cloned() else { return };
         closing::close_window(&w);
+        self.closed.push((w.id, Instant::now()));
         self.list(kind).retain(|o| o.id != w.id);
-        if settings::get(Setting::QuitWithLastWindow) && !closing::has_other_windows(w.pid, &[w.id]) {
-            closing::quit_app(w.pid);
-            self.list(kind).retain(|o| o.pid != w.pid);
+        // Whether that was the app's last window is decided from a fresh list (`model_updated`).
+        let request = model::request(true);
+        if settings::get(Setting::QuitWithLastWindow) {
+            self.pending_quit.push((w.pid, request));
         }
         self.after_removal(kind, index);
     }
@@ -231,13 +382,14 @@ impl Controller {
     fn quit_app(&mut self, kind: Kind, index: usize) {
         let Some(pid) = self.list(kind).get(index).map(|w| w.pid) else { return };
         closing::quit_app(pid);
+        self.quitting.push((pid, Instant::now()));
         self.list(kind).retain(|w| w.pid != pid);
         self.after_removal(kind, index);
     }
 
     /// Redraw a panel after windows left it, keeping the selection near where it was.
     /// (An app may still keep a window open, e.g. to ask about unsaved changes; it shows up
-    /// again the next time the panel opens.)
+    /// again after `CLOSING_GRACE`.)
     fn after_removal(&mut self, kind: Kind, index: usize) {
         match kind {
             Kind::Switcher => {
@@ -261,6 +413,129 @@ impl Controller {
             }
         }
     }
+}
+
+// ---------- Keeping open panels in step with the window list ----------
+
+/// `model.rs` published a fresh window list.
+pub fn model_updated() {
+    with(|c| c.model_updated());
+}
+
+impl Controller {
+    /// `list` without the windows we are in the middle of closing.
+    fn without_closing(&self, mut list: Vec<WindowInfo>) -> Vec<WindowInfo> {
+        list.retain(|w| !self.closed.iter().any(|(id, _)| *id == w.id) && !self.quitting.iter().any(|(pid, _)| *pid == w.pid));
+        list
+    }
+
+    /// What the switcher should show, given the full window list.
+    fn switcher_list(&self, snapshot: Vec<WindowInfo>) -> Vec<WindowInfo> {
+        let mut list = self.without_closing(snapshot);
+        if let Scope::App(front) = self.switcher_scope {
+            list.retain(|w| Some(w.pid) == front);
+        }
+        recency::sort(&mut list);
+        list
+    }
+
+    /// What the preview for the Dock icon of `app` should show, given the full window list.
+    fn dock_list(&self, app: &std::path::Path, snapshot: Vec<WindowInfo>) -> Vec<WindowInfo> {
+        let pids = dock::pids_for(app);
+        let mut list = self.without_closing(snapshot);
+        list.retain(|w| pids.contains(&w.pid));
+        recency::sort(&mut list);
+        list
+    }
+
+    fn model_updated(&mut self) {
+        let snapshot = model::snapshot();
+        self.closed.retain(|(id, at)| at.elapsed() < CLOSING_GRACE && snapshot.iter().any(|w| w.id == *id));
+        self.quitting.retain(|(pid, at)| at.elapsed() < CLOSING_GRACE && snapshot.iter().any(|w| w.pid == *pid));
+
+        // "Quit with last window", for windows closed before this list was read.
+        let covered = model::covered();
+        let (ready, waiting): (Vec<_>, Vec<_>) = self.pending_quit.drain(..).partition(|(_, request)| *request <= covered);
+        self.pending_quit = waiting;
+        for (pid, _) in ready {
+            let has_others = snapshot.iter().any(|w| w.pid == pid && !self.closed.iter().any(|(id, _)| *id == w.id));
+            if !has_others && !self.quitting.iter().any(|(p, _)| *p == pid) {
+                closing::quit_app(pid);
+                self.quitting.push((pid, Instant::now()));
+            }
+        }
+
+        if std::mem::take(&mut self.open_when_listed) {
+            self.open_late();
+        }
+        if self.switcher.is_visible() {
+            self.refresh_switcher(snapshot.clone());
+        }
+        if self.dock.is_visible() {
+            self.refresh_dock(snapshot);
+        }
+    }
+
+    fn refresh_switcher(&mut self, snapshot: Vec<WindowInfo>) {
+        let State::Showing { index } = self.machine.state else { return };
+        let list = self.switcher_list(snapshot);
+        if same_windows(&list, &self.switcher_windows) {
+            return;
+        }
+        if list.is_empty() {
+            self.machine.reset();
+            self.switcher.hide();
+            self.switcher_windows.clear();
+            return;
+        }
+        let i = reselect(&self.switcher_windows, index, &list, self.switcher_untouched);
+        let fresh = new_ids(&self.switcher_windows, &list);
+        self.switcher_windows = list;
+        self.machine.select(i);
+        self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+        thumbs::refresh(fresh, thumbnail_ready);
+    }
+
+    fn refresh_dock(&mut self, snapshot: Vec<WindowInfo>) {
+        let (Some(app), Some(item)) = (self.dock_app.clone(), self.dock_item) else { return };
+        let list = self.dock_list(&app, snapshot);
+        if same_windows(&list, &self.dock_windows) {
+            return;
+        }
+        if list.is_empty() {
+            self.dock.hide();
+            self.dock_app = None;
+            self.dock_windows.clear();
+            return;
+        }
+        let highlight = self.dock.highlighted().map(|i| reselect(&self.dock_windows, i, &list, false));
+        let fresh = new_ids(&self.dock_windows, &list);
+        self.dock_windows = list;
+        self.dock.show(&self.dock_windows, Placement::NearDock(item), highlight);
+        thumbs::refresh(fresh, thumbnail_ready);
+    }
+}
+
+/// Pure: would a panel look the same for both lists?
+fn same_windows(a: &[WindowInfo], b: &[WindowInfo]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id && x.state == y.state && x.title == y.title)
+}
+
+/// Pure: ids in `new` that weren't in `old` (they need a thumbnail).
+fn new_ids(old: &[WindowInfo], new: &[WindowInfo]) -> Vec<u32> {
+    new.iter().map(|w| w.id).filter(|id| !old.iter().any(|o| o.id == *id)).collect()
+}
+
+/// Pure: where the selection goes when a panel's list changes from `old` to `new` (not empty).
+/// An untouched switcher keeps its opening choice, the second window; otherwise the selected
+/// window stays selected, or, if it is gone, whatever took its place.
+fn reselect(old: &[WindowInfo], index: usize, new: &[WindowInfo], untouched: bool) -> usize {
+    if untouched {
+        return if new.len() > 1 { 1 } else { 0 };
+    }
+    old.get(index)
+        .and_then(|selected| new.iter().position(|w| w.id == selected.id))
+        .unwrap_or(index.min(new.len().saturating_sub(1)))
 }
 
 fn thumbnail_ready(id: u32, image: &NSImage) {
@@ -287,9 +562,9 @@ impl Controller {
         if self.dock.is_visible() && self.dock_app.as_deref() == Some(hovered.app_path.as_path()) {
             return;
         }
-        let pids = dock::pids_for(&hovered.app_path);
-        let mut list: Vec<WindowInfo> = windows::list_windows().into_iter().filter(|w| pids.contains(&w.pid)).collect();
-        recency::sort(&mut list);
+        // Open from memory now; `model_updated` corrects the preview if the list was stale.
+        let list = self.dock_list(&hovered.app_path, model::snapshot());
+        model::request(true);
         if list.is_empty() {
             self.dock.hide();
             self.dock_app = None;
@@ -345,4 +620,57 @@ fn ax_to_cocoa(r: objc2_core_foundation::CGRect, mtm: MainThreadMarker) -> NSRec
         NSPoint::new(r.origin.x, primary_height - r.origin.y - r.size.height),
         NSSize::new(r.size.width, r.size.height),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::WindowState;
+
+    fn win(id: u32) -> WindowInfo {
+        WindowInfo { id, pid: 1, owner: "App".into(), title: String::new(), bounds: (0.0, 0.0, 100.0, 100.0), layer: 0, state: WindowState::Normal }
+    }
+
+    fn wins(ids: &[u32]) -> Vec<WindowInfo> {
+        ids.iter().map(|&id| win(id)).collect()
+    }
+
+    #[test]
+    fn same_windows_ignores_position_but_not_order_state_or_title() {
+        let a = wins(&[1, 2, 3]);
+        let mut moved = a.clone();
+        moved[0].bounds = (5.0, 5.0, 100.0, 100.0);
+        assert!(same_windows(&a, &moved));
+        assert!(!same_windows(&a, &wins(&[2, 1, 3])));
+        assert!(!same_windows(&a, &wins(&[1, 2])));
+        let mut minimized = a.clone();
+        minimized[1].state = WindowState::Minimized;
+        assert!(!same_windows(&a, &minimized));
+        let mut retitled = a.clone();
+        retitled[2].title = "New".into();
+        assert!(!same_windows(&a, &retitled));
+    }
+
+    #[test]
+    fn untouched_switcher_keeps_the_opening_choice() {
+        assert_eq!(reselect(&wins(&[1, 2, 3]), 1, &wins(&[2, 1, 3]), true), 1);
+        assert_eq!(reselect(&wins(&[1, 2]), 1, &wins(&[1]), true), 0);
+    }
+
+    #[test]
+    fn selection_follows_its_window() {
+        assert_eq!(reselect(&wins(&[1, 2, 3]), 2, &wins(&[3, 1, 2]), false), 0);
+        assert_eq!(reselect(&wins(&[1, 2, 3]), 1, &wins(&[4, 1, 2, 3]), false), 2);
+    }
+
+    #[test]
+    fn selection_stays_in_place_when_its_window_is_gone() {
+        assert_eq!(reselect(&wins(&[1, 2, 3]), 1, &wins(&[1, 3]), false), 1);
+        assert_eq!(reselect(&wins(&[1, 2, 3]), 2, &wins(&[1, 2]), false), 1);
+    }
+
+    #[test]
+    fn new_ids_are_the_ones_not_seen_before() {
+        assert_eq!(new_ids(&wins(&[1, 2]), &wins(&[3, 1, 4])), [3, 4]);
+    }
 }

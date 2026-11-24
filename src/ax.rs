@@ -14,6 +14,22 @@ pub fn cfstr(s: &str) -> CFRetained<CFString> {
     CFString::from_str(s)
 }
 
+/// How long any Accessibility call in this process waits for the other app to answer.
+/// (The system default is about six seconds, long enough for one hung app to freeze us.)
+pub const TIMEOUT_SECONDS: f32 = 0.3;
+
+/// Apply `TIMEOUT_SECONDS` to every Accessibility call we make. Call once at launch.
+pub fn set_global_timeout() {
+    // SAFETY: plain AX calls; a timeout set on the system-wide element applies process-wide.
+    unsafe { AXUIElement::new_system_wide().set_messaging_timeout(TIMEOUT_SECONDS) };
+}
+
+/// An Accessibility handle that may be used from another thread.
+pub struct SendElement(pub CFRetained<AXUIElement>);
+// SAFETY: an AXUIElement is an immutable handle (a pid and an element id); the AX calls that
+// take one are safe to make from any thread.
+unsafe impl Send for SendElement {}
+
 /// Copy one attribute. Returns None on any AX error (missing attribute, app not responding…).
 pub fn attr(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     let mut out: *const CFType = ptr::null();
@@ -32,6 +48,25 @@ pub fn string(el: &AXUIElement, name: &str) -> Option<String> {
 
 pub fn url_path(el: &AXUIElement, name: &str) -> Option<std::path::PathBuf> {
     attr(el, name)?.downcast::<CFURL>().ok()?.to_file_path()
+}
+
+/// Like `elements`, but None if the app did not answer (it is hung, busy or quitting),
+/// rather than answering that it has none.
+pub fn elements_if_answered(el: &AXUIElement, name: &str) -> Option<Vec<CFRetained<AXUIElement>>> {
+    let mut out: *const CFType = ptr::null();
+    // SAFETY: `out` is a valid place to write one +1 retained CFTypeRef.
+    let err = unsafe { el.copy_attribute_value(&cfstr(name), NonNull::from(&mut out)) };
+    if err == AXError::CannotComplete {
+        return None;
+    }
+    // SAFETY: on success AX hands us ownership of a +1 retained object (or null).
+    let value = NonNull::new(out as *mut CFType).filter(|_| err == AXError::Success).map(|p| unsafe { CFRetained::from_raw(p) });
+    let Some(array) = value.and_then(|v| v.downcast::<CFArray>().ok()) else {
+        return Some(Vec::new());
+    };
+    // SAFETY: these attributes are documented as arrays of AXUIElementRef.
+    let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
+    Some(array.iter().collect())
 }
 
 /// An attribute whose value is an array of UI elements (AXChildren, AXWindows, …).

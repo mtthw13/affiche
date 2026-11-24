@@ -46,7 +46,7 @@ that one. You only need to do this once.
 
 - The shortcuts, tile size and theme are fixed.
 - Closing presses the window's own close button, so apps still ask about unsaved changes. The
-  tile disappears straight away; a window that stays open reappears the next time you open the panel.
+  tile disappears straight away; a window that stays open comes back after a few seconds.
 - Windows on other Spaces are found through private window-server calls (the same ones AltTab
   uses); if a future macOS removes them, Affiche falls back to the current Space.
 
@@ -57,6 +57,7 @@ that one. You only need to do this once.
 | `src/hotkey.rs` | Option-Tab state machine (pure Rust, unit-tested) |
 | `src/eventtap.rs` | System-wide key tap that feeds the state machine |
 | `src/windows.rs` | Lists real windows on every Space, incl. minimized and hidden |
+| `src/model.rs` | Keeps the window list ready in the background, so panels open from memory |
 | `src/skylight.rs` | Private window-server calls: Spaces, other-Space windows, focusing |
 | `src/recency.rs` | Most-recently-used window order |
 | `src/thumbs.rs` | Window thumbnails via ScreenCaptureKit, cached |
@@ -71,6 +72,7 @@ that one. You only need to do this once.
 | `src/controller.rs` | Wires inputs to the panels |
 | `src/app.rs` | Menu-bar item and menu, About panel |
 | `src/login.rs` | Open at Login (SMAppService) |
+| `src/log.rs` | Log file (`~/Library/Logs/Affiche.log`): panics, a switched-off key tap, slow listings |
 
 ```bash
 cargo run -- --list-windows   # print every real window, then exit

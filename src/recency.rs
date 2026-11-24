@@ -10,6 +10,9 @@
 //!   order and fill it in a moment later, once the app has settled.
 //! - `focus::focus` notes the window it just raised.
 //!
+//! The same notifications (plus a few more: windows created or minimized, apps hidden or
+//! shown, Space changes) tell `model.rs` that the window list needs refreshing.
+//!
 //! As in windows.rs, the ordering logic (`Mru`) is pure Rust and unit-tested; the OS glue
 //! lives at the bottom.
 
@@ -23,15 +26,17 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+    NSApplicationActivationPolicy, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
     NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
+    NSWorkspaceDidUnhideApplicationNotification,
 };
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, kCFRunLoopCommonModes};
 use objc2_foundation::{NSNotificationName, NSTimer};
 
-use crate::ax;
-use crate::windows::{WindowInfo, WindowState};
+use crate::windows::{WindowInfo, WindowState, window_id};
+use crate::{ax, log, model};
 
 /// When each window was last focused, as a logical clock (higher = more recent).
 #[derive(Default)]
@@ -78,10 +83,6 @@ impl Mru {
 
 // ---------- OS glue (main thread only) ----------
 
-unsafe extern "C" {
-    fn _AXUIElementGetWindow(element: &AXUIElement, out: *mut u32) -> AXError;
-}
-
 /// How long after an activation we ask the app which window it focused.
 const SETTLE_SECONDS: f64 = 0.2;
 
@@ -100,27 +101,51 @@ thread_local! {
 /// Start tracking. Call once on the main thread at launch.
 pub fn start() {
     // SAFETY: reading AppKit-exported notification names.
-    let (activated, launched, terminated) = unsafe {
+    let (activated, launched, terminated, hidden, unhidden, space) = unsafe {
         (
             NSWorkspaceDidActivateApplicationNotification,
             NSWorkspaceDidLaunchApplicationNotification,
             NSWorkspaceDidTerminateApplicationNotification,
+            NSWorkspaceDidHideApplicationNotification,
+            NSWorkspaceDidUnhideApplicationNotification,
+            NSWorkspaceActiveSpaceDidChangeNotification,
         )
     };
-    let tokens = vec![on(activated, app_activated), on(launched, sync_observers), on(terminated, sync_observers)];
+    let tokens = vec![
+        on(activated, app_activated),
+        on(launched, apps_changed),
+        on(terminated, apps_changed),
+        on(hidden, windows_changed),
+        on(unhidden, windows_changed),
+        on(space, windows_changed),
+    ];
     WATCH.with(|w| w.borrow_mut()._tokens = tokens);
+    let began = std::time::Instant::now();
     sync_observers();
+    let apps = WATCH.with(|w| w.borrow().observers.len());
+    log::line(format!("start-up: watching {apps} apps took {} ms", began.elapsed().as_millis()));
     // Nothing is mid-switch at launch, so the frontmost app's answer can be trusted right away.
-    if let Some(id) = frontmost_focused_window() {
+    if let Some(id) = frontmost_other_pid().and_then(focused_window) {
         touch(id);
     }
 }
 
 fn on(name: &NSNotificationName, f: fn()) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
-    let block = RcBlock::new(move |_note| f());
+    let block = RcBlock::new(move |_note| {
+        log::guard("a workspace notification", f);
+    });
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: valid name and block; queue None delivers on the posting (main) thread.
     unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) }
+}
+
+fn apps_changed() {
+    sync_observers();
+    model::request(false);
+}
+
+fn windows_changed() {
+    model::request(false);
 }
 
 /// Record a window as just used.
@@ -128,19 +153,19 @@ pub fn touch(id: u32) {
     WATCH.with(|w| w.borrow_mut().mru.touch(id));
 }
 
-/// Sort a stacking-order listing by recency. First re-reads the focused window, in case a
-/// notification was missed (e.g. Accessibility was granted after launch).
-pub fn sort(list: &mut [WindowInfo]) {
-    if let Some(id) = frontmost_focused_window() {
-        touch(id);
-    }
-    WATCH.with(|w| w.borrow().mru.sort(list));
+/// Reserve the current moment, to be filled in later with `touch_at`.
+pub fn tick() -> u64 {
+    WATCH.with(|w| w.borrow_mut().mru.tick())
 }
 
-fn window_id(el: &AXUIElement) -> Option<u32> {
-    let mut id = 0u32;
-    // SAFETY: `el` is a valid AX element and `id` a valid out pointer.
-    (unsafe { _AXUIElementGetWindow(el, &mut id) } == AXError::Success && id != 0).then_some(id)
+/// `id` was focused at `stamp` (from `tick`).
+pub fn touch_at(id: u32, stamp: u64) {
+    WATCH.with(|w| w.borrow_mut().mru.touch_at(id, stamp));
+}
+
+/// Sort a stacking-order listing by recency. Instant: no other app is asked anything.
+pub fn sort(list: &mut [WindowInfo]) {
+    WATCH.with(|w| w.borrow().mru.sort(list));
 }
 
 fn own_pid() -> i32 {
@@ -151,29 +176,34 @@ fn frontmost_pid() -> Option<i32> {
     NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
 }
 
-fn focused_window(pid: i32) -> Option<u32> {
+/// The frontmost app, unless that is us.
+pub fn frontmost_other_pid() -> Option<i32> {
+    frontmost_pid().filter(|&pid| pid != own_pid())
+}
+
+/// Ask `pid` which window it has focused. Any thread; waits for the app to answer.
+pub fn focused_window(pid: i32) -> Option<u32> {
     // SAFETY: creating an AX handle for a pid is always allowed.
     let app = unsafe { AXUIElement::new_application(pid) };
     let win = ax::attr(&app, "AXFocusedWindow")?.downcast::<AXUIElement>().ok()?;
     window_id(&win)
 }
 
-fn frontmost_focused_window() -> Option<u32> {
-    focused_window(frontmost_pid().filter(|&pid| pid != own_pid())?)
-}
-
 fn app_activated() {
     sync_observers();
-    let Some(pid) = frontmost_pid().filter(|&pid| pid != own_pid()) else { return };
+    model::request(false);
+    let Some(pid) = frontmost_other_pid() else { return };
     if !WATCH.with(|w| w.borrow().observers.contains_key(&pid)) {
         add_observer(pid); // Not a regular app (e.g. a menu-bar app showing a window).
     }
     // The activation happened now; which window it landed on is only reliable a moment later.
     let stamp = WATCH.with(|w| w.borrow_mut().mru.tick());
     let block = RcBlock::new(move |_timer| {
-        if let Some(id) = focused_window(pid) {
-            WATCH.with(|w| w.borrow_mut().mru.touch_at(id, stamp));
-        }
+        log::guard("settling an activation", || {
+            if let Some(id) = focused_window(pid) {
+                touch_at(id, stamp);
+            }
+        });
     });
     // SAFETY: the run loop retains the timer, and the timer retains the block.
     unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(SETTLE_SECONDS, false, &block) };
@@ -224,12 +254,17 @@ fn observe(pid: i32) -> Option<CFRetained<AXObserver>> {
     let app = unsafe { AXUIElement::new_application(pid) };
     // The pid rides along as the refcon so the callback knows which app spoke.
     // (Not AXFocusedUIElementChanged: AltTab found subscribing to it harms some apps.)
-    for name in ["AXFocusedWindowChanged", "AXMainWindowChanged"] {
+    for name in FOCUS_NOTIFICATIONS {
         // SAFETY: valid observer, element and notification name; the refcon is never dereferenced.
         let err = unsafe { observer.add_notification(&app, &CFString::from_str(name), pid as usize as *mut c_void) };
         if err != AXError::Success {
             return None;
         }
+    }
+    // These only keep the window list fresh; not every app offers them, and that's fine.
+    for name in LIST_NOTIFICATIONS {
+        // SAFETY: as above.
+        unsafe { observer.add_notification(&app, &CFString::from_str(name), pid as usize as *mut c_void) };
     }
     let main = CFRunLoop::main()?;
     // SAFETY: the observer is valid.
@@ -239,21 +274,35 @@ fn observe(pid: i32) -> Option<CFRetained<AXObserver>> {
     Some(observer)
 }
 
+/// A window of the app took focus: recency changes (and maybe the list).
+const FOCUS_NOTIFICATIONS: [&str; 2] = ["AXFocusedWindowChanged", "AXMainWindowChanged"];
+/// The app's windows changed in a way that only the list cares about.
+const LIST_NOTIFICATIONS: [&str; 5] =
+    ["AXWindowCreated", "AXWindowMiniaturized", "AXWindowDeminiaturized", "AXApplicationHidden", "AXApplicationShown"];
+
 unsafe extern "C-unwind" fn on_focus(
     _observer: NonNull<AXObserver>,
     element: NonNull<AXUIElement>,
-    _notification: NonNull<CFString>,
+    notification: NonNull<CFString>,
     refcon: *mut c_void,
 ) {
-    // A background app shuffling its windows says nothing about what the user is looking at.
-    let pid = refcon as usize as i32;
-    if frontmost_pid() != Some(pid) {
-        return;
-    }
-    // SAFETY: AX passes a valid element (the newly focused window) for the callback's duration.
-    if let Some(id) = window_id(unsafe { element.as_ref() }).or_else(|| focused_window(pid)) {
-        touch(id);
-    }
+    log::guard("an app's window notification", || {
+        model::request(false);
+        // SAFETY: AX passes a valid notification name for the callback's duration.
+        let name = unsafe { notification.as_ref() }.to_string();
+        if !FOCUS_NOTIFICATIONS.contains(&name.as_str()) {
+            return;
+        }
+        // A background app shuffling its windows says nothing about what the user is looking at.
+        let pid = refcon as usize as i32;
+        if frontmost_pid() != Some(pid) {
+            return;
+        }
+        // SAFETY: AX passes a valid element (the newly focused window) for the callback's duration.
+        if let Some(id) = window_id(unsafe { element.as_ref() }).or_else(|| focused_window(pid)) {
+            touch(id);
+        }
+    });
 }
 
 #[cfg(test)]

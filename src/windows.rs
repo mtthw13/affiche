@@ -12,8 +12,8 @@
 //!   only for the current Space. For windows on other Spaces we ask the window server which
 //!   Space they're on and confirm them through `skylight::all_ax_windows`.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::{AXError, AXUIElement};
@@ -92,9 +92,14 @@ struct Raw {
 }
 
 /// List every real window, front to back (on-screen first, in stacking order).
-pub fn list_windows() -> Vec<WindowInfo> {
+///
+/// Asks other apps about their off-screen windows, which can be slow: call it off the main
+/// thread (`model.rs` does). `previous` is the last listing; an app that doesn't answer this
+/// time keeps the off-screen windows it had in it, rather than losing them from the list.
+pub fn list_windows(previous: &[WindowInfo]) -> Vec<WindowInfo> {
     let own_pid = std::process::id() as i32;
     let raws: Vec<Raw> = raw_windows().into_iter().filter(|r| keep_window(&r.info) && r.info.pid != own_pid).collect();
+    let pids: HashSet<i32> = raws.iter().map(|r| r.info.pid).collect();
 
     // Accessibility windows, per app, only for apps that have off-screen candidates.
     let mut per_app: HashMap<i32, AppWindows> = HashMap::new();
@@ -114,14 +119,24 @@ pub fn list_windows() -> Vec<WindowInfo> {
         };
         let pid = raw.info.pid;
         let app = per_app.entry(pid).or_insert_with(|| AppWindows::read(pid));
-        let mut known = app.known(raw.info.id);
-        if known == AxKnown::Unknown && place == SpacePlace::Other {
+        let mut known = app.answered.then(|| app.known(raw.info.id));
+        if known == Some(AxKnown::Unknown) && place == SpacePlace::Other {
             known = other_space_window(pid, raw.info.id);
+            if known.is_none() {
+                app.answered = false;
+            }
         }
-        if let Some(state) = classify(known, app.hidden, place) {
+        let state = match known {
+            Some(known) => classify(known, app.hidden, place),
+            // No answer: keep the window as it was last time, if the app is still running.
+            None => previous.iter().find(|w| app.running && w.id == raw.info.id).map(|w| w.state),
+        };
+        if let Some(state) = state {
             out.push(WindowInfo { state, ..raw.info });
         }
     }
+    // Forget the all-Spaces search results of apps that have no windows any more.
+    brute().retain(|pid, _| pids.contains(pid));
     out
 }
 
@@ -132,14 +147,8 @@ pub fn ax_window(pid: i32, id: u32) -> Option<CFRetained<AXUIElement>> {
     if let Some(el) = ax::elements(&app, "AXWindows").into_iter().find(|w| window_id(w) == Some(id)) {
         return Some(el);
     }
-    BRUTE.with(|b| b.borrow().get(&pid).and_then(|e| e.windows.iter().find(|(wid, _)| *wid == id).map(|(_, el)| el.clone())))
-        .or_else(|| {
-            refresh_brute(pid);
-            BRUTE.with(|b| b.borrow().get(&pid).and_then(|e| e.windows.iter().find(|(wid, _)| *wid == id).map(|(_, el)| el.clone())))
-        })
+    brute().get(&pid).and_then(|e| e.windows.iter().find(|(wid, _)| *wid == id).map(|(_, el)| el.0.clone()))
 }
-
-// ---------- Accessibility lookups ----------
 
 unsafe extern "C" {
     fn _AXUIElementGetWindow(element: &AXUIElement, out: *mut u32) -> AXError;
@@ -158,22 +167,28 @@ fn is_minimized(el: &AXUIElement) -> bool {
 /// One app's current-Space windows, from `AXWindows`.
 struct AppWindows {
     hidden: bool,
+    /// Still a running app (a quitting app's windows can outlive it for a moment).
+    running: bool,
+    /// The app answered. False when it is hung, busy or quitting: we then know nothing new.
+    answered: bool,
     minimized: HashMap<u32, bool>,
 }
 
 impl AppWindows {
     fn read(pid: i32) -> Self {
-        let hidden = NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|a| a.isHidden());
+        let running_app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
+        let hidden = running_app.as_ref().is_some_and(|a| a.isHidden());
+        let running = running_app.as_ref().is_some_and(|a| !a.isTerminated());
         // SAFETY: creating an AX handle for a pid is always allowed.
         let app = unsafe { AXUIElement::new_application(pid) };
-        // A hung app must not freeze the switcher.
-        // SAFETY: plain AX call on a valid element.
-        unsafe { app.set_messaging_timeout(0.25) };
-        let minimized = ax::elements(&app, "AXWindows")
+        let windows = ax::elements_if_answered(&app, "AXWindows");
+        let answered = windows.is_some();
+        let minimized = windows
+            .unwrap_or_default()
             .iter()
             .filter_map(|w| Some((window_id(w)?, is_minimized(w))))
             .collect();
-        AppWindows { hidden, minimized }
+        AppWindows { hidden, running, answered, minimized }
     }
 
     fn known(&self, id: u32) -> AxKnown {
@@ -186,44 +201,44 @@ impl AppWindows {
 
 /// Windows found by the slow all-Spaces search, per app.
 struct BruteEntry {
-    windows: Vec<(u32, CFRetained<AXUIElement>)>,
+    windows: Vec<(u32, ax::SendElement)>,
     /// Window ids the last search already looked for (found or not), so we don't repeat it.
     checked: HashSet<u32>,
 }
 
-thread_local! {
-    static BRUTE: RefCell<HashMap<i32, BruteEntry>> = RefCell::new(HashMap::new());
+/// Shared between the listing thread (which fills it) and `ax_window` callers. Never held
+/// while another app is being asked something.
+static BRUTE: LazyLock<Mutex<HashMap<i32, BruteEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn brute() -> MutexGuard<'static, HashMap<i32, BruteEntry>> {
+    BRUTE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn refresh_brute(pid: i32) {
-    let windows: Vec<(u32, CFRetained<AXUIElement>)> =
-        skylight::all_ax_windows(pid).into_iter().filter_map(|el| Some((window_id(&el)?, el))).collect();
+/// Search every Space for `pid`'s windows, noting that `wanted` was looked for.
+/// None (and nothing remembered) if the app stopped answering.
+fn refresh_brute(pid: i32, wanted: u32) -> Option<()> {
+    let windows: Vec<(u32, ax::SendElement)> = skylight::all_ax_windows(pid)?
+        .into_iter()
+        .filter_map(|el| Some((window_id(&el)?, ax::SendElement(el))))
+        .collect();
     let mut checked: HashSet<u32> = windows.iter().map(|(id, _)| *id).collect();
-    BRUTE.with(|b| {
-        if let Some(old) = b.borrow().get(&pid) {
-            checked.extend(old.checked.iter().copied());
-        }
-    });
-    BRUTE.with(|b| b.borrow_mut().insert(pid, BruteEntry { windows, checked }));
+    checked.insert(wanted);
+    let mut brute = brute();
+    if let Some(old) = brute.get(&pid) {
+        checked.extend(old.checked.iter().copied());
+    }
+    brute.insert(pid, BruteEntry { windows, checked });
+    Some(())
 }
 
-/// A window on another Space: is it real, and is it minimized?
-fn other_space_window(pid: i32, id: u32) -> AxKnown {
-    let seen = BRUTE.with(|b| b.borrow().get(&pid).is_some_and(|e| e.checked.contains(&id)));
+/// A window on another Space: is it real, and is it minimized? None if the app didn't answer.
+fn other_space_window(pid: i32, id: u32) -> Option<AxKnown> {
+    let seen = brute().get(&pid).is_some_and(|e| e.checked.contains(&id));
     if !seen {
-        refresh_brute(pid);
-        BRUTE.with(|b| {
-            if let Some(e) = b.borrow_mut().get_mut(&pid) {
-                e.checked.insert(id);
-            }
-        });
+        refresh_brute(pid, id)?;
     }
-    BRUTE.with(|b| {
-        b.borrow()
-            .get(&pid)
-            .and_then(|e| e.windows.iter().find(|(wid, _)| *wid == id))
-            .map_or(AxKnown::Unknown, |(_, el)| AxKnown::Window { minimized: is_minimized(el) })
-    })
+    let found = brute().get(&pid).and_then(|e| e.windows.iter().find(|(wid, _)| *wid == id).map(|(_, el)| el.0.clone()));
+    Some(found.map_or(AxKnown::Unknown, |el| AxKnown::Window { minimized: is_minimized(&el) }))
 }
 
 // ---------- Window server ----------

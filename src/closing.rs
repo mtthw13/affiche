@@ -8,26 +8,24 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::CFRetained;
 
-use crate::ax;
 use crate::windows::{self, WindowInfo};
+use crate::{ax, model};
 
-/// Press the window's close button. Returns false if it has none (or can't be reached).
-pub fn close_window(w: &WindowInfo) -> bool {
-    let Some(win) = windows::ax_window(w.pid, w.id) else { return false };
-    let Some(button) = ax::attr(&win, "AXCloseButton") else { return false };
-    // SAFETY: AXCloseButton is documented to hold an AXUIElement.
-    let button: CFRetained<AXUIElement> = unsafe { CFRetained::cast_unchecked(button) };
-    ax::perform(&button, "AXPress");
-    true
+/// Press the window's close button. Returns at once: the work, which waits on the window's
+/// app, happens on the commands thread. Nothing happens if the window has no close button.
+pub fn close_window(w: &WindowInfo) {
+    let (pid, id) = (w.pid, w.id);
+    model::run_later(move || {
+        let Some(win) = windows::ax_window(pid, id) else { return };
+        let Some(button) = ax::attr(&win, "AXCloseButton") else { return };
+        // SAFETY: AXCloseButton is documented to hold an AXUIElement.
+        let button: CFRetained<AXUIElement> = unsafe { CFRetained::cast_unchecked(button) };
+        ax::perform(&button, "AXPress");
+    });
 }
 
 pub fn quit_app(pid: i32) {
     if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
         app.terminate();
     }
-}
-
-/// Does the app have windows other than `closed` (on any Space, minimized or hidden)?
-pub fn has_other_windows(pid: i32, closed: &[u32]) -> bool {
-    windows::list_windows().iter().any(|w| w.pid == pid && !closed.contains(&w.id))
 }

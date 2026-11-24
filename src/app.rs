@@ -18,6 +18,7 @@ use crate::{login, permissions};
 const TAG_ACCESSIBILITY: isize = 1;
 const TAG_SCREEN: isize = 2;
 const TAG_LOGIN: isize = 3;
+const TAG_SECURE: isize = 4;
 
 const CREDITS: &str = "No network code: no updater, crash reporter or telemetry.\n\
     Built on the objc2 crates (MIT or Apache-2.0).";
@@ -96,6 +97,9 @@ fn refresh_status_lines(menu: &NSMenu) {
     if let Some(item) = menu.itemWithTag(TAG_ACCESSIBILITY) {
         item.setTitle(&status_line("Device Control and Data Access", permissions::accessibility_granted()));
     }
+    if let Some(item) = menu.itemWithTag(TAG_SECURE) {
+        item.setHidden(!crate::eventtap::secure_input());
+    }
     if let Some(item) = menu.itemWithTag(TAG_SCREEN) {
         item.setTitle(&status_line("Screen & System Audio Recording", permissions::screen_recording_granted()));
     }
@@ -117,6 +121,7 @@ fn item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::Sel>,
 pub fn run() {
     // We are on the main thread because `main` calls us directly; this proves it to the compiler.
     let mtm = MainThreadMarker::new().expect("Affiche must start on the main thread");
+    crate::log::init();
 
     let app = NSApplication::sharedApplication(mtm);
     // Accessory = menu-bar app: no Dock icon, no app menu.
@@ -148,6 +153,10 @@ pub fn run() {
         line.setEnabled(false);
         menu.addItem(&line);
     }
+    let secure = item(mtm, "Secure Keyboard Entry is on in another app (shortcuts still work)", None, "");
+    secure.setTag(TAG_SECURE);
+    secure.setEnabled(false);
+    menu.addItem(&secure);
     refresh_status_lines(&menu);
 
     let request = item(mtm, "Grant permissions…", Some(sel!(requestPermissions:)), "");

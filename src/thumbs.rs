@@ -25,10 +25,18 @@ const MAX_PIXELS: f64 = 640.0;
 
 thread_local! {
     static CACHE: RefCell<HashMap<u32, Retained<NSImage>>> = RefCell::new(HashMap::new());
+    /// The first batch ever requested, timed for the log: when, how many, how many arrived.
+    static FIRST_BATCH: RefCell<Option<(std::time::Instant, usize, usize)>> = const { RefCell::new(None) };
+    static FIRST_BATCH_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn cached(id: u32) -> Option<Retained<NSImage>> {
     CACHE.with(|c| c.borrow().get(&id).cloned())
+}
+
+/// Drop the cached thumbnails of windows that no longer exist. `ids` are the windows that do.
+pub fn retain(ids: &[u32]) {
+    CACHE.with(|c| c.borrow_mut().retain(|id, _| ids.contains(id)));
 }
 
 /// A CGImage moving from ScreenCaptureKit's queue to the main thread.
@@ -40,6 +48,9 @@ unsafe impl Send for SendImage {}
 pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
     if ids.is_empty() {
         return;
+    }
+    if !FIRST_BATCH_DONE.replace(true) {
+        FIRST_BATCH.with(|b| *b.borrow_mut() = Some((std::time::Instant::now(), ids.len(), 0)));
     }
     let block = RcBlock::new(move |content: *mut SCShareableContent, _err: *mut NSError| {
         // SAFETY: ScreenCaptureKit passes a valid object or null.
@@ -70,7 +81,7 @@ pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
                     let image = SendImage(CFRetained::retain(image));
                     DispatchQueue::main().exec_async(move || {
                         let image = image;
-                        deliver(id, image.0, point_size, on_ready);
+                        crate::log::guard("delivering a thumbnail", || deliver(id, image.0, point_size, on_ready));
                     });
                 });
                 SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
@@ -93,5 +104,19 @@ fn deliver(id: u32, image: CFRetained<CGImage>, size: CGSize, on_ready: fn(u32, 
     let _mtm = MainThreadMarker::new().expect("dispatched to main queue");
     let ns = NSImage::initWithCGImage_size(NSImage::alloc(), &image, NSSize::new(size.width, size.height));
     CACHE.with(|c| c.borrow_mut().insert(id, ns.clone()));
+    FIRST_BATCH.with(|b| {
+        let mut batch = b.borrow_mut();
+        let Some((began, wanted, got)) = batch.as_mut() else { return };
+        *got += 1;
+        let ms = began.elapsed().as_millis();
+        if *got == 1 {
+            crate::log::line(format!("first thumbnails: the first of {wanted} arrived after {ms} ms"));
+        }
+        // Not every window can be captured, so "all" may never come; three quarters will do.
+        if *got * 4 >= *wanted * 3 {
+            crate::log::line(format!("first thumbnails: {got} of {wanted} arrived after {ms} ms"));
+            *batch = None;
+        }
+    });
     on_ready(id, &ns);
 }

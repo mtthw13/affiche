@@ -237,6 +237,11 @@ impl Panel {
         self.panel.isVisible()
     }
 
+    /// The selected tile, if any.
+    pub fn highlighted(&self) -> Option<usize> {
+        self.highlighted
+    }
+
     /// Tile frames, in window order.
     pub fn frames(&self) -> &[Frame] {
         &self.frames

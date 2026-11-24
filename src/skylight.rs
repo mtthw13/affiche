@@ -119,12 +119,17 @@ pub fn space_place(window_id: u32) -> Option<SpacePlace> {
     })
 }
 
-/// Accessibility handles for an app's windows on every Space.
+/// Accessibility handles for an app's windows on every Space. None if the app stopped
+/// answering part-way (it is hung, busy or quitting), so the caller can try again later.
 ///
 /// `AXWindows` only lists the current Space. Remote tokens address an app's AX elements by
-/// number, so we try the first few hundred and keep the ones that are real windows.
-pub fn all_ax_windows(pid: i32) -> Vec<CFRetained<AXUIElement>> {
-    let Some(create) = api().remote_token else { return Vec::new() };
+/// number, so we try the first thousand and keep the ones that are real windows.
+/// That is a thousand questions to the app: only ever call this off the main thread.
+pub fn all_ax_windows(pid: i32) -> Option<Vec<CFRetained<AXUIElement>>> {
+    let Some(create) = api().remote_token else { return Some(Vec::new()) };
+    // An answer (even "no such element") comes back in well under a millisecond; one that
+    // takes this long hit the Accessibility timeout, and the rest would too.
+    let stalled = std::time::Duration::from_secs_f32(crate::ax::TIMEOUT_SECONDS * 0.8);
     let mut token = [0u8; 20];
     token[0..4].copy_from_slice(&pid.to_ne_bytes());
     token[8..12].copy_from_slice(&0x636f_636f_i32.to_ne_bytes()); // "coco"
@@ -136,12 +141,16 @@ pub fn all_ax_windows(pid: i32) -> Vec<CFRetained<AXUIElement>> {
         let Some(el) = std::ptr::NonNull::new(unsafe { create(&*data) }) else { continue };
         // SAFETY: a +1 retained AXUIElement.
         let el: CFRetained<AXUIElement> = unsafe { CFRetained::from_raw(el) };
+        let asked = std::time::Instant::now();
         let subrole = crate::ax::string(&el, "AXSubrole");
+        if asked.elapsed() > stalled {
+            return None;
+        }
         if matches!(subrole.as_deref(), Some("AXStandardWindow" | "AXDialog")) {
             out.push(el);
         }
     }
-    out
+    Some(out)
 }
 
 /// Bring `window_id` (owned by `pid`) to the front and make it key, switching Space if needed.

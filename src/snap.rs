@@ -28,7 +28,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::layout::{self, Layout, Rect, Side};
 use crate::skylight::{self, SpacePlace};
 use crate::windows::{self, WindowState};
-use crate::{ax, recency};
+use crate::{ax, model, recency};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -101,7 +101,7 @@ fn place(win: &AXUIElement, r: Rect) {
 /// The most recently used other window on the same screen and a showing Space.
 fn partner(front: &AXUIElement, screen: &Screen) -> Option<CFRetained<AXUIElement>> {
     let front_id = windows::window_id(front);
-    let mut list = windows::list_windows();
+    let mut list = model::snapshot();
     recency::sort(&mut list);
     list.into_iter()
         .filter(|w| w.state == WindowState::Normal && Some(w.id) != front_id)

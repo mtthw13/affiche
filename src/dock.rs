@@ -85,7 +85,7 @@ unsafe extern "C-unwind" fn on_change(
     _notification: NonNull<CFString>,
     _refcon: *mut c_void,
 ) {
-    crate::controller::dock_hover_changed();
+    crate::log::guard("a Dock notification", crate::controller::dock_hover_changed);
 }
 
 /// Which app icon is the pointer over right now?
