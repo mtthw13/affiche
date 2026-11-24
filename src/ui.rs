@@ -20,6 +20,29 @@ use objc2_app_kit::{
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use crate::grid::{self, Frame, GAP, PAD, TILE_H, TILE_W};
+
+thread_local! {
+    /// App icons by pid. Asking a running app for its icon takes a few milliseconds, and a
+    /// panel needs one per tile, so each is asked for once.
+    static ICONS: std::cell::RefCell<std::collections::HashMap<i32, Option<Retained<NSImage>>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The icon of the app with this pid, remembered after the first call.
+pub fn app_icon(pid: i32) -> Option<Retained<NSImage>> {
+    ICONS.with(|icons| {
+        icons
+            .borrow_mut()
+            .entry(pid)
+            .or_insert_with(|| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|a| a.icon()))
+            .clone()
+    })
+}
+
+/// Forget the icons of apps that are gone (a pid can be given to another app later).
+pub fn retain_icons(pids: &[i32]) {
+    ICONS.with(|icons| icons.borrow_mut().retain(|pid, _| pids.contains(pid)));
+}
 use crate::settings::{self, Setting};
 use crate::windows::{WindowInfo, WindowState};
 
@@ -407,7 +430,7 @@ impl Panel {
         highlight.setAlphaValue(0.0);
         inner.addSubview(&highlight);
 
-        let app_icon = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid).and_then(|a| a.icon());
+        let app_icon = app_icon(w.pid);
 
         let thumb_rect = NSRect::new(NSPoint::new(8.0, 8.0), NSSize::new(size.width - 16.0, size.height - 40.0));
         let thumb = NSImageView::initWithFrame(NSImageView::alloc(mtm), thumb_rect);
@@ -606,7 +629,7 @@ impl Panel {
 
             let icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::new(left, mid - 9.0), NSSize::new(18.0, 18.0)));
             icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-            icon.setImage(NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).and_then(|a| a.icon()).as_deref());
+            icon.setImage(app_icon(app.pid).as_deref());
             doc.addSubview(&icon);
 
             let quit_x = right - CONTROL;

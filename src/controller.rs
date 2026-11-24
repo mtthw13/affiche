@@ -59,6 +59,8 @@ struct Controller {
     pending_quit: Vec<(i32, u64)>,
     /// Option-Tab was pressed before the first window list existed: open as soon as it does.
     open_when_listed: bool,
+    /// Icons and thumbnails were fetched once after the first window list.
+    warmed: bool,
 }
 
 thread_local! {
@@ -88,6 +90,7 @@ pub fn start(mtm: MainThreadMarker) {
         quitting: Vec::new(),
         pending_quit: Vec::new(),
         open_when_listed: false,
+        warmed: false,
     };
     CONTROLLER.with(|cell| *cell.borrow_mut() = Some(c));
     let began = Instant::now();
@@ -465,6 +468,16 @@ impl Controller {
             }
         }
 
+        // Have icons and thumbnails in memory before the first Option-Tab, so the first open
+        // is as quick as the later ones.
+        let pids: Vec<i32> = snapshot.iter().map(|w| w.pid).collect();
+        ui::retain_icons(&pids);
+        if !std::mem::replace(&mut self.warmed, true) {
+            for pid in &pids {
+                ui::app_icon(*pid);
+            }
+            thumbs::refresh(snapshot.iter().map(|w| w.id).collect(), thumbnail_ready);
+        }
         if std::mem::take(&mut self.open_when_listed) {
             self.open_late();
         }
