@@ -45,8 +45,12 @@ struct SendImage(CFRetained<CGImage>);
 unsafe impl Send for SendImage {}
 
 /// Capture fresh thumbnails for `ids`; `on_ready(id, image)` runs on the main thread for each.
+///
+/// Does nothing without Screen Recording permission: asking ScreenCaptureKit for content then
+/// makes macOS show its own permission dialog, and that dialog belongs to the menu's
+/// "Request permissions" item only.
 pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
-    if ids.is_empty() {
+    if ids.is_empty() || !crate::permissions::screen_recording_granted() {
         return;
     }
     if !FIRST_BATCH_DONE.replace(true) {
