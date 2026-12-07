@@ -7,8 +7,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -67,30 +68,54 @@ pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
     if !FIRST_BATCH_DONE.replace(true) {
         FIRST_BATCH.with(|b| *b.borrow_mut() = Some((std::time::Instant::now(), ids.len(), 0)));
     }
-    let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send((ids, on_ready));
+    let now = Instant::now();
+    let fresh = |id: &u32| CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id).copied()).is_some_and(|t| now.duration_since(t) < FRESH);
+    let wanted: VecDeque<u32> = ids.into_iter().filter(|id| !fresh(id)).collect();
+    let (lock, wake) = queue();
+    // The latest request replaces whatever was still waiting: only the panel on screen matters.
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some((wanted, on_ready));
+    wake.notify_one();
 }
 
-type Job = (Vec<u32>, fn(u32, &NSImage));
+/// Drop the captures still waiting (the panel that wanted them has closed), so they don't
+/// keep the window server busy while the chosen window comes forward.
+pub fn cancel() {
+    let (lock, _) = queue();
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
-/// The capture thread. Requests that pile up while it works are merged, so a burst of
-/// refreshes captures each window once.
-fn worker() -> &'static Mutex<Sender<Job>> {
-    static TX: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = channel::<Job>();
-        let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || {
-            while let Ok((mut ids, on_ready)) = rx.recv() {
-                while let Ok((more, _)) = rx.try_recv() {
-                    ids.extend(more);
-                }
-                let mut seen = std::collections::HashSet::new();
-                ids.retain(|id| seen.insert(*id));
-                for id in ids {
-                    objc2::rc::autoreleasepool(|_| capture_one(id, on_ready));
-                }
+/// A window captured this recently isn't captured again.
+const FRESH: Duration = Duration::from_secs(2);
+
+/// When each window was last captured (written by the capture thread).
+static CAPTURED: Mutex<Option<HashMap<u32, Instant>>> = Mutex::new(None);
+
+type Job = (VecDeque<u32>, fn(u32, &NSImage));
+
+/// The waiting captures, and the capture thread that works through them one at a time.
+fn queue() -> &'static (Mutex<Option<Job>>, Condvar) {
+    static QUEUE: OnceLock<(Mutex<Option<Job>>, Condvar)> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(|| {
+            let (lock, wake) = queue();
+            loop {
+                let (id, on_ready) = {
+                    let mut job = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if let Some((ids, on_ready)) = job.as_mut() {
+                            if let Some(id) = ids.pop_front() {
+                                break (id, *on_ready);
+                            }
+                            *job = None;
+                        }
+                        job = wake.wait(job).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                objc2::rc::autoreleasepool(|_| capture_one(id, on_ready));
+                CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, Instant::now());
             }
         });
-        Mutex::new(tx)
+        (Mutex::new(None), Condvar::new())
     })
 }
 

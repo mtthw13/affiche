@@ -276,6 +276,7 @@ impl Panel {
 
     pub fn hide(&mut self) {
         self.panel.orderOut(None);
+        crate::thumbs::cancel();
         self.clear();
     }
 
