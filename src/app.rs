@@ -122,6 +122,7 @@ pub fn run() {
     // We are on the main thread because `main` calls us directly; this proves it to the compiler.
     let mtm = MainThreadMarker::new().expect("Affiche must start on the main thread");
     crate::log::init();
+    crate::log::watch_main_thread();
 
     let app = NSApplication::sharedApplication(mtm);
     // Accessory = menu-bar app: no Dock icon, no app menu.

@@ -92,3 +92,25 @@ mod tests {
         assert_eq!(guard("test", || -> i32 { panic!("boom") }), None);
     }
 }
+
+/// Watch for the main thread being blocked: every half second, time how long a no-op job
+/// takes to run there. A blocked main thread is what makes the switcher stick on screen.
+pub fn watch_main_thread() {
+    let _ = std::thread::Builder::new().name("main-watchdog".into()).spawn(|| {
+        let mut logged = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sent = std::time::Instant::now();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let _ = tx.send(());
+            });
+            let _ = rx.recv();
+            let late = sent.elapsed();
+            if late > Duration::from_millis(250) && logged < 50 {
+                logged += 1;
+                line(format!("main thread was blocked for {} ms", late.as_millis()));
+            }
+        }
+    });
+}

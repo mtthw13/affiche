@@ -84,6 +84,9 @@ pub fn cancel() {
     *lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// How many slow captures were logged (at most 20 a session).
+static SLOW_LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A window captured this recently isn't captured again.
 const FRESH: Duration = Duration::from_secs(2);
 
@@ -111,7 +114,12 @@ fn queue() -> &'static (Mutex<Option<Job>>, Condvar) {
                         job = wake.wait(job).unwrap_or_else(|e| e.into_inner());
                     }
                 };
+                let began = Instant::now();
                 objc2::rc::autoreleasepool(|_| capture_one(id, on_ready));
+                let took = began.elapsed();
+                if took > Duration::from_millis(60) && SLOW_LOGGED.fetch_add(1, Ordering::Relaxed) < 20 {
+                    crate::log::line(format!("slow thumbnail: window {id} took {} ms to capture", took.as_millis()));
+                }
                 CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, Instant::now());
             }
         });
