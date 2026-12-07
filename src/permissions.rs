@@ -21,6 +21,7 @@ pub fn screen_recording_granted() -> bool {
 
 /// Shows the system prompts for whichever permissions are still missing.
 pub fn request() {
+    crate::log::line("permissions: \"Grant permissions…\" clicked; macOS may show its dialogs");
     if !accessibility_granted() {
         // Build the options dictionary { kAXTrustedCheckOptionPrompt: true }.
         // SAFETY: reading an extern static exported by the framework.

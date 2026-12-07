@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -30,6 +31,11 @@ thread_local! {
     static FIRST_BATCH_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// ScreenCaptureKit refused once this session; asking again would show macOS's dialog again.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+/// The permission check is logged once per session.
+static LOGGED_CHECK: AtomicBool = AtomicBool::new(false);
+
 pub fn cached(id: u32) -> Option<Retained<NSImage>> {
     CACHE.with(|c| c.borrow().get(&id).cloned())
 }
@@ -50,15 +56,30 @@ unsafe impl Send for SendImage {}
 /// makes macOS show its own permission dialog, and that dialog belongs to the menu's
 /// "Request permissions" item only.
 pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
-    if ids.is_empty() || !crate::permissions::screen_recording_granted() {
+    if ids.is_empty() || REFUSED.load(Ordering::Relaxed) {
+        return;
+    }
+    let granted = crate::permissions::screen_recording_granted();
+    if !LOGGED_CHECK.swap(true, Ordering::Relaxed) {
+        crate::log::line(format!("thumbnails: Screen Recording granted = {granted}"));
+    }
+    if !granted {
         return;
     }
     if !FIRST_BATCH_DONE.replace(true) {
         FIRST_BATCH.with(|b| *b.borrow_mut() = Some((std::time::Instant::now(), ids.len(), 0)));
     }
-    let block = RcBlock::new(move |content: *mut SCShareableContent, _err: *mut NSError| {
+    let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         // SAFETY: ScreenCaptureKit passes a valid object or null.
-        let Some(content) = (unsafe { content.as_ref() }) else { return };
+        let Some(content) = (unsafe { content.as_ref() }) else {
+            // The permission check said yes but ScreenCaptureKit said no (and macOS may have
+            // shown its dialog). Never ask again this session.
+            REFUSED.store(true, Ordering::Relaxed);
+            // SAFETY: a valid NSError or null.
+            let why = unsafe { err.as_ref() }.map_or("no error given".to_string(), |e| format!("{} {}", e.domain(), e.code()));
+            crate::log::line(format!("thumbnails: ScreenCaptureKit refused ({why}); not asking again until relaunch"));
+            return;
+        };
         // SAFETY: plain getter.
         for window in unsafe { content.windows() }.iter() {
             // SAFETY: plain getters on a valid SCWindow.
