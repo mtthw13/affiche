@@ -30,6 +30,22 @@ fn main() {
         print_windows();
         return;
     }
+    if std::env::args().any(|a| a == "--capture-test") {
+        // Capture every listed window 3 times, timing it (checks the window-server capture path).
+        let list = windows::list_windows(&[]);
+        let began = std::time::Instant::now();
+        let mut got = 0;
+        for _ in 0..3 {
+            for w in &list {
+                if let Some(img) = skylight::capture_window(w.id) {
+                    got += 1;
+                    let _ = (objc2_core_graphics::CGImage::width(Some(&img)), objc2_core_graphics::CGImage::height(Some(&img)));
+                }
+            }
+        }
+        println!("{got} of {} captures in {} ms (Screen Recording granted = {})", list.len() * 3, began.elapsed().as_millis(), permissions::screen_recording_granted());
+        return;
+    }
     if std::env::args().any(|a| a == "--list-menu-items") {
         menubar::print_items();
         return;

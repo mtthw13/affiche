@@ -1,7 +1,8 @@
 //! Private window-server and Accessibility calls that public APIs don't cover:
 //! - which Space a window is on (to list windows on other Spaces),
 //! - an Accessibility handle for a window on another Space (AX only lists the current Space),
-//! - bringing one specific window forward, even on another Space.
+//! - bringing one specific window forward, even on another Space,
+//! - capturing one window's image for its thumbnail (in-process, without ScreenCaptureKit).
 //!
 //! AltTab, yabai and other switchers rely on the same calls; they have been stable for years.
 //! They are looked up at runtime with `dlsym`, so if a future macOS drops one, Affiche keeps
@@ -41,6 +42,7 @@ type CreateWithRemoteToken = unsafe extern "C" fn(*const CFData) -> *mut AXUIEle
 type GetProcessForPid = unsafe extern "C" fn(i32, *mut Psn) -> i32;
 type SetFrontProcess = unsafe extern "C" fn(*const Psn, u32, u32) -> i32;
 type PostEventRecord = unsafe extern "C" fn(*const Psn, *const u8) -> i32;
+type HwCaptureWindowList = unsafe extern "C" fn(i32, *const u32, u32, u32) -> *mut CFArray;
 
 struct Api {
     main_connection: Option<MainConnection>,
@@ -49,6 +51,7 @@ struct Api {
     process_for_pid: Option<GetProcessForPid>,
     set_front: Option<SetFrontProcess>,
     post_event: Option<PostEventRecord>,
+    capture: Option<HwCaptureWindowList>,
 }
 
 // SAFETY: the struct only holds plain C function pointers.
@@ -81,6 +84,7 @@ fn api() -> &'static Api {
                 process_for_pid: std::mem::transmute::<*mut c_void, Option<GetProcessForPid>>(find(services, c"GetProcessForPID")),
                 set_front: std::mem::transmute::<*mut c_void, Option<SetFrontProcess>>(find(skylight, c"_SLPSSetFrontProcessWithOptions")),
                 post_event: std::mem::transmute::<*mut c_void, Option<PostEventRecord>>(find(skylight, c"SLPSPostEventRecordTo")),
+                capture: std::mem::transmute::<*mut c_void, Option<HwCaptureWindowList>>(find(skylight, c"SLSHWCaptureWindowList")),
             }
         }
     })
@@ -180,4 +184,29 @@ pub fn bring_forward(pid: i32, window_id: u32) -> bool {
         unsafe { post_event(&psn, bytes.as_ptr()) };
     }
     true
+}
+
+/// `kCGSCaptureIgnoreGlobalClipShape`: the whole window, even parts covered or off screen.
+const CAPTURE_IGNORE_CLIP: u32 = 1 << 11;
+/// `kCGSWindowCaptureNominalResolution`: 1 pixel per point; thumbnails don't need Retina.
+const CAPTURE_NOMINAL: u32 = 1 << 9;
+
+/// The current image of window `id`, straight from the window server. Needs Screen Recording
+/// permission (callers check first). Unlike ScreenCaptureKit this never goes through
+/// `replayd`, which is what kept showing macOS's "would like to record" dialog.
+pub fn capture_window(id: u32) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
+    let api = api();
+    let (Some(conn), Some(capture)) = (api.main_connection, api.capture) else { return None };
+    // SAFETY: one valid window id; the call returns a +1 CFArray of CGImages, or null.
+    let raw = unsafe { capture(conn(), &id, 1, CAPTURE_IGNORE_CLIP | CAPTURE_NOMINAL) };
+    let raw = std::ptr::NonNull::new(raw)?;
+    // SAFETY: +1 retained array we now own.
+    let array: CFRetained<CFArray> = unsafe { CFRetained::from_raw(raw) };
+    if array.count() < 1 {
+        return None;
+    }
+    // SAFETY: index 0 exists; the element is a CGImage owned by the array, so retain it.
+    let image = unsafe { array.value_at_index(0) } as *mut objc2_core_graphics::CGImage;
+    let image = std::ptr::NonNull::new(image)?;
+    Some(unsafe { CFRetained::retain(image) })
 }

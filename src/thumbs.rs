@@ -1,25 +1,25 @@
-//! Window thumbnails via ScreenCaptureKit (the only non-deprecated way to capture a window).
+//! Window thumbnails, captured from the window server on a background thread.
 //!
-//! Capture is asynchronous: ScreenCaptureKit calls us back on a background queue, and we hop
+//! Capture is asynchronous: a background thread captures each window, and we hop
 //! to the main thread to build the `NSImage` and hand it to the UI. Captured images are cached
 //! by window id so a re-opened switcher shows the last thumbnail instantly while it refreshes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
 
-use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::NSImage;
-use objc2_core_foundation::{CFRetained, CGSize};
-use objc2_core_graphics::CGImage;
-use objc2_foundation::{NSError, NSSize};
-use objc2_screen_capture_kit::{
-    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality,
 };
+use objc2_foundation::NSSize;
 
 /// Longest side of a captured thumbnail, in pixels (2× for Retina sharpness).
 const MAX_PIXELS: f64 = 640.0;
@@ -31,8 +31,6 @@ thread_local! {
     static FIRST_BATCH_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// ScreenCaptureKit refused once this session; asking again would show macOS's dialog again.
-static REFUSED: AtomicBool = AtomicBool::new(false);
 /// The permission check is logged once per session.
 static LOGGED_CHECK: AtomicBool = AtomicBool::new(false);
 
@@ -45,18 +43,18 @@ pub fn retain(ids: &[u32]) {
     CACHE.with(|c| c.borrow_mut().retain(|id, _| ids.contains(id)));
 }
 
-/// A CGImage moving from ScreenCaptureKit's queue to the main thread.
+/// A CGImage moving from the capture thread to the main thread.
 struct SendImage(CFRetained<CGImage>);
 // SAFETY: CGImage is immutable and documented as thread-safe.
 unsafe impl Send for SendImage {}
 
 /// Capture fresh thumbnails for `ids`; `on_ready(id, image)` runs on the main thread for each.
 ///
-/// Does nothing without Screen Recording permission: asking ScreenCaptureKit for content then
-/// makes macOS show its own permission dialog, and that dialog belongs to the menu's
-/// "Request permissions" item only.
+/// Does nothing without Screen Recording permission: the "Grant permissions…" menu item is
+/// the only place Affiche asks for it. Captures go straight to the window server on one
+/// background thread (no ScreenCaptureKit, so no `replayd` and none of its dialogs).
 pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
-    if ids.is_empty() || REFUSED.load(Ordering::Relaxed) {
+    if ids.is_empty() {
         return;
     }
     let granted = crate::permissions::screen_recording_granted();
@@ -69,60 +67,64 @@ pub fn refresh(ids: Vec<u32>, on_ready: fn(u32, &NSImage)) {
     if !FIRST_BATCH_DONE.replace(true) {
         FIRST_BATCH.with(|b| *b.borrow_mut() = Some((std::time::Instant::now(), ids.len(), 0)));
     }
-    let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
-        // SAFETY: ScreenCaptureKit passes a valid object or null.
-        let Some(content) = (unsafe { content.as_ref() }) else {
-            // The permission check said yes but ScreenCaptureKit said no (and macOS may have
-            // shown its dialog). Never ask again this session.
-            REFUSED.store(true, Ordering::Relaxed);
-            // SAFETY: a valid NSError or null.
-            let why = unsafe { err.as_ref() }.map_or("no error given".to_string(), |e| format!("{} {}", e.domain(), e.code()));
-            crate::log::line(format!("thumbnails: ScreenCaptureKit refused ({why}); not asking again until relaunch"));
-            return;
-        };
-        // SAFETY: plain getter.
-        for window in unsafe { content.windows() }.iter() {
-            // SAFETY: plain getters on a valid SCWindow.
-            let (id, frame) = unsafe { (window.windowID(), window.frame()) };
-            if !ids.contains(&id) || frame.size.width < 1.0 || frame.size.height < 1.0 {
-                continue;
+    let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send((ids, on_ready));
+}
+
+type Job = (Vec<u32>, fn(u32, &NSImage));
+
+/// The capture thread. Requests that pile up while it works are merged, so a burst of
+/// refreshes captures each window once.
+fn worker() -> &'static Mutex<Sender<Job>> {
+    static TX: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || {
+            while let Ok((mut ids, on_ready)) = rx.recv() {
+                while let Ok((more, _)) = rx.try_recv() {
+                    ids.extend(more);
+                }
+                let mut seen = std::collections::HashSet::new();
+                ids.retain(|id| seen.insert(*id));
+                for id in ids {
+                    objc2::rc::autoreleasepool(|_| capture_one(id, on_ready));
+                }
             }
-            let scale = (MAX_PIXELS / frame.size.width.max(frame.size.height)).min(2.0);
-            // SAFETY: standard ScreenCaptureKit setup on freshly created objects.
-            unsafe {
-                let filter = SCContentFilter::initWithDesktopIndependentWindow(
-                    SCContentFilter::alloc(),
-                    &window,
-                );
-                let config = SCStreamConfiguration::new();
-                config.setWidth((frame.size.width * scale) as usize);
-                config.setHeight((frame.size.height * scale) as usize);
-                config.setShowsCursor(false);
-                config.setIgnoreShadowsSingleWindow(true);
-                let point_size = CGSize { width: frame.size.width, height: frame.size.height };
-                let handler = RcBlock::new(move |image: *mut CGImage, _err: *mut NSError| {
-                    let Some(image) = NonNull::new(image) else { return };
-                    // SAFETY: the image is valid for the duration of the callback; retain it.
-                    let image = SendImage(CFRetained::retain(image));
-                    DispatchQueue::main().exec_async(move || {
-                        let image = image;
-                        crate::log::guard("delivering a thumbnail", || deliver(id, image.0, point_size, on_ready));
-                    });
-                });
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-                    &filter,
-                    &config,
-                    Some(&handler),
-                );
-            }
-        }
-    });
-    // SAFETY: the block lives as long as ScreenCaptureKit needs it (it retains it).
-    unsafe {
-        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            true, false, &block,
-        );
+        });
+        Mutex::new(tx)
+    })
+}
+
+fn capture_one(id: u32, on_ready: fn(u32, &NSImage)) {
+    let Some(full) = crate::skylight::capture_window(id) else { return };
+    let (w, h) = (CGImage::width(Some(&full)) as f64, CGImage::height(Some(&full)) as f64);
+    if w < 2.0 || h < 2.0 {
+        return;
     }
+    // Nominal resolution: one pixel per point, so the pixel size is the window's size.
+    let point_size = CGSize { width: w, height: h };
+    let image = shrink(&full, w, h).unwrap_or(full);
+    let image = SendImage(image);
+    DispatchQueue::main().exec_async(move || {
+        let image = image;
+        crate::log::guard("delivering a thumbnail", || deliver(id, image.0, point_size, on_ready));
+    });
+}
+
+/// Scale `image` down so its longest side is at most `MAX_PIXELS`, to keep the cache small.
+fn shrink(image: &CGImage, w: f64, h: f64) -> Option<CFRetained<CGImage>> {
+    let scale = MAX_PIXELS / w.max(h);
+    if scale >= 1.0 {
+        return None;
+    }
+    let (nw, nh) = (((w * scale) as usize).max(1), ((h * scale) as usize).max(1));
+    let space = CGColorSpace::new_device_rgb()?;
+    let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+    // SAFETY: null data lets CoreGraphics allocate; 8-bit BGRA with a computed row size.
+    let ctx = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), nw, nh, 8, 0, Some(&space), info) }?;
+    CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::Medium);
+    let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: nw as f64, height: nh as f64 } };
+    CGContext::draw_image(Some(&ctx), rect, Some(image));
+    CGBitmapContextCreateImage(Some(&ctx))
 }
 
 fn deliver(id: u32, image: CFRetained<CGImage>, size: CGSize, on_ready: fn(u32, &NSImage)) {
