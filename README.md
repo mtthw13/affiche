@@ -22,6 +22,16 @@ A small macOS menu-bar app, written in Rust, that does two jobs:
 
 It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 
+## Demo
+
+| Option-Tab switcher | Dock previews |
+|---|---|
+| ![Holding Option and pressing Tab steps through window thumbnails, then switches on release](docs/media/switcher.gif) | ![Resting the pointer on a Dock icon shows that app's four windows; clicking one focuses it](docs/media/dock-previews.gif) |
+
+**Window snapping**
+
+![Two windows snapped side by side, then one widened to 80% of the screen](docs/media/snapping.gif)
+
 **Privacy stance:** Affiche contains no network code: no auto-updater, crash reporter, telemetry or
 web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks. You build it yourself.
 
