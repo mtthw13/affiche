@@ -1,4 +1,4 @@
-//! Folder Pop reads directory entries off the main thread. No file contents are read.
+//! Tidy Folder reads directory entries off the main thread. No file contents are read.
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 

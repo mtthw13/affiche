@@ -9,7 +9,7 @@ A small macOS menu-bar app for switching, previewing and arranging windows.
   for a compact view of the front app’s windows. Add Shift to cycle backwards.
 - **Dock previews:** rest the pointer on a Dock icon to see that app's windows; click one to focus it.
   Move diagonally to a preview even when Dock magnification is on.
-- **Folder Pop:** turn it on in Settings, then hover over a Dock folder. Sort by name or date,
+- **Tidy Folder:** turn it on in Settings, then hover over a Dock folder. Sort by name or date,
   reverse the order, show hidden items, open a file or drag it into another app. The list
   shows the first 100 items in the chosen order. Click the folder name to open it in Finder.
   macOS may ask for permission to read protected folders such as Downloads.
@@ -31,15 +31,15 @@ It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 ## Mac mini recordings
 
 These clips show Affiche with real TextEdit and Preview windows on a Mac mini.
-The recording build limited the switcher to sample documents and used a sample folder for Folder Pop.
+The recording build limited the switcher to sample documents and used a sample folder for Tidy Folder.
 
 [Open the interactive gallery](https://matthewliew.dev/?demo=mac-mini#affiche) to play one demo at a time or download the GIFs.
 
 | All windows | Current app |
 |---|---|
 | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) | ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) |
-| **Dock previews** | **Folder Pop** |
-| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Folder Pop sorts sample files by name and reverses the order](docs/media/folder-pop.gif?v=macmini2) |
+| **Dock previews** | **Tidy Folder** |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=macmini2) |
 
 **Window snapping**
 

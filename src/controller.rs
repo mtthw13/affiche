@@ -645,7 +645,7 @@ impl Controller {
         }
         let mouse = NSEvent::mouseLocation();
         let visible = self.dock.is_visible();
-        if visible && self.folder.is_some() && !settings::get(Setting::FolderPop) {
+        if visible && self.folder.is_some() && !settings::get(Setting::TidyFolder) {
             self.dismiss_dock();
             return;
         }
@@ -660,7 +660,7 @@ impl Controller {
             self.candidate = None;
             return;
         }
-        let hovered = dock::hovered().filter(|h| !h.folder || settings::get(Setting::FolderPop));
+        let hovered = dock::hovered().filter(|h| !h.folder || settings::get(Setting::TidyFolder));
         if let Some(h) = hovered {
             let item = ax_to_cocoa(h.frame, self.mtm);
             // AX selection can arrive before magnification updates the frame. Give

@@ -7,7 +7,7 @@ What changed in each version of Affiche, newest first. Versions before 0.4.0 wer
 - Dock previews stay open as you move toward a window, even when the Dock changes size.
 - Option and backtick show just the front app’s windows without the app list. Adding Shift
   starts at the last window for both this shortcut and Option-Tab.
-- Turn on Folder Pop in Settings to browse a Dock folder, sort its files, show hidden items,
+- Turn on Tidy Folder in Settings to browse a Dock folder, sort its files, show hidden items,
   open files or drag them into another app.
 
 ## 0.4.0 — 2026-11-24
