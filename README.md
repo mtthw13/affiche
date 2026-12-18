@@ -32,11 +32,11 @@ The recording build limited the switcher to sample documents and used a sample f
 The compact current-app view, Folder Pop and improved Dock hover are available on the
 [preview branch](https://github.com/mtthw13/affiche/tree/codex/dock-previews).
 
-| Current app | Folder Pop |
+| All windows | Current app |
 |---|---|
-| ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) | ![Folder Pop sorts sample files by name and reverses the order](docs/media/folder-pop.gif?v=macmini2) |
-| **Dock previews** | **All windows** |
-| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) |
+| ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) | ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) |
+| **Dock previews** | **Folder Pop** |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Folder Pop sorts sample files by name and reverses the order](docs/media/folder-pop.gif?v=macmini2) |
 
 **Window snapping**
 
