@@ -1,12 +1,18 @@
 # Affiche
 
-A small macOS menu-bar app, written in Rust, that does two jobs:
+A small macOS menu-bar app for switching, previewing and arranging windows.
 
 - **Option-Tab window switcher:** hold ⌥ and press Tab to get a panel of window thumbnails from
   every Space, most recently used first; minimized windows and hidden apps' windows come last, dimmed.
   Tab or → moves forward, Shift-Tab or ← back, ↑ ↓ move a row; releasing ⌥ or pressing Return
-  switches, Esc cancels. You can also click a tile. ⌥\` does the same for the front app's windows only.
+  switches, Esc cancels. You can also click a tile. Hold Option and tap the backtick key (⌥\`, below Esc on a US keyboard)
+  for a compact view of the front app’s windows. Add Shift to cycle backwards.
 - **Dock previews:** rest the pointer on a Dock icon to see that app's windows; click one to focus it.
+  Move diagonally to a preview even when Dock magnification is on.
+- **Folder Pop:** turn it on in Settings, then hover over a Dock folder. Sort by name or date,
+  reverse the order, show hidden items, open a file or drag it into another app. The list
+  shows the first 100 items in the chosen order. Click the folder name to open it in Finder.
+  macOS may ask for permission to read protected folders such as Downloads.
 - **Closing and quitting:** the selected tile has a × to close that window. The switcher lists its
   apps on the right, in order of use, each with a window count and a quit button; clicking an app
   selects its most recent window. While switching, W closes the selected window and Q quits its
@@ -27,6 +33,10 @@ It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 | Option-Tab switcher | Dock previews |
 |---|---|
 | ![Holding Option and pressing Tab steps through window thumbnails, then switches on release](docs/media/switcher.gif) | ![Resting the pointer on a Dock icon shows that app's four windows; clicking one focuses it](docs/media/dock-previews.gif) |
+
+| Current app only | Folder Pop |
+|---|---|
+| ![Option and backtick cycle between two Finder windows](docs/media/current-app.gif) | ![Hover over Projects, sort its files by name and reveal hidden items](docs/media/folder-pop.gif) |
 
 **Window snapping**
 

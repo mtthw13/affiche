@@ -20,14 +20,16 @@ pub enum Setting {
     ShowButtons,
     /// Closing an app's last window from Affiche also quits the app.
     QuitWithLastWindow,
+    FolderPop,
 }
 
 impl Setting {
-    const ALL: [Setting; 2] = [Setting::ShowButtons, Setting::QuitWithLastWindow];
+    const ALL: [Setting; 3] = [Setting::ShowButtons, Setting::QuitWithLastWindow, Setting::FolderPop];
 
     fn key(self) -> &'static str {
         match self {
             Setting::ShowButtons => "ShowCloseButtons",
+            Setting::FolderPop => "FolderPop",
             Setting::QuitWithLastWindow => "QuitWithLastWindow",
         }
     }
@@ -35,7 +37,7 @@ impl Setting {
     fn default(self) -> bool {
         match self {
             Setting::ShowButtons => true,
-            Setting::QuitWithLastWindow => false,
+            Setting::QuitWithLastWindow | Setting::FolderPop => false,
         }
     }
 
@@ -109,6 +111,8 @@ const ROWS: &[Row] = &[
     Row::Section("Switcher and Dock previews"),
     Row::Check("Show close and quit buttons", 1, "× on the selected window; a list of apps to quit."),
     Row::Note("While holding ⌥ in the switcher: W closes the selected window, Q quits its app."),
+    Row::Note("⌥ Tab shows all windows. ⌥ ` shows this app’s windows. Add Shift to go back."),
+    Row::Check("Folder Pop", 3, "Hover over a Dock folder to open or drag files."),
     Row::Section("Closing"),
     Row::Check("Quit an app when I close its last window", 2, "Only for windows closed from Affiche."),
     Row::Section("General"),

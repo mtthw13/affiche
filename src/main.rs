@@ -9,6 +9,7 @@ mod dock;
 mod eventtap;
 mod closing;
 mod focus;
+mod folder;
 mod grid;
 mod hotkey;
 mod layout;

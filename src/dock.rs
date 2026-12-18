@@ -26,10 +26,10 @@ thread_local! {
     static WATCH: RefCell<Option<DockWatch>> = const { RefCell::new(None) };
 }
 
-/// The hovered Dock icon, if it belongs to an app.
+/// The hovered Dock icon, for an app or folder.
 pub struct Hovered {
-    /// The app bundle the icon launches.
-    pub app_path: PathBuf,
+    pub folder: bool,
+    pub path: PathBuf,
     /// The icon's frame in AX coordinates (origin top-left of the main screen).
     pub frame: CGRect,
 }
@@ -88,16 +88,18 @@ unsafe extern "C-unwind" fn on_change(
     crate::log::guard("a Dock notification", crate::controller::dock_hover_changed);
 }
 
-/// Which app icon is the pointer over right now?
+/// Which icon is the pointer over right now?
 pub fn hovered() -> Option<Hovered> {
     WATCH.with(|w| {
         let w = w.borrow();
         let list = &w.as_ref()?.list;
         let item = ax::elements(list, "AXSelectedChildren").into_iter().next()?;
-        if ax::string(&item, "AXSubrole").as_deref() != Some("AXApplicationDockItem") {
-            return None;
-        }
-        Some(Hovered { app_path: ax::url_path(&item, "AXURL")?, frame: ax::frame(&item)? })
+        let folder = match ax::string(&item, "AXSubrole")?.as_str() {
+            "AXApplicationDockItem" => false,
+            "AXFolderDockItem" | "AXDirectoryDockItem" => true,
+            _ => return None,
+        };
+        Some(Hovered { folder, path: ax::url_path(&item, "AXURL")?, frame: ax::frame(&item)? })
     })
 }
 

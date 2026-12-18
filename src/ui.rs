@@ -6,6 +6,8 @@
 //! The selected tile shows a × (close window) button. The switcher also lists its apps on the
 //! right, each with a quit button; the Dock preview has a Quit button above its tiles.
 
+mod folder;
+
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -71,6 +73,8 @@ pub enum Kind {
 pub enum Placement {
     /// Centred on the screen under the mouse.
     Center,
+    /// Centred, without the all-apps sidebar.
+    CurrentApp,
     /// Next to a Dock icon whose frame (Cocoa coordinates, origin bottom-left) is given.
     NearDock(NSRect),
 }
@@ -130,6 +134,11 @@ define_class!(
     struct TileTarget;
 
     impl TileTarget {
+        #[unsafe(method(folderClicked:))]
+        fn folder_clicked(&self, sender: &NSButton) {
+            crate::controller::folder_action(sender.tag());
+        }
+
         #[unsafe(method(tileClicked:))]
         fn tile_clicked(&self, sender: Option<&AnyObject>) {
             let Some(sender) = sender else { return };
@@ -281,8 +290,9 @@ impl Panel {
     }
 
     fn clear(&mut self) {
-        for tile in self.tiles.drain(..) {
-            tile.container.removeFromSuperview();
+        self.tiles.clear();
+        for view in self.grid.subviews().iter() {
+            view.removeFromSuperview();
         }
         for view in self.extras.drain(..) {
             view.removeFromSuperview();
@@ -296,7 +306,7 @@ impl Panel {
         let visible = screen.visibleFrame();
         let buttons = settings::get(Setting::ShowButtons);
         let pids: Vec<i32> = windows.iter().map(|w| w.pid).collect();
-        let apps = if buttons && self.kind == Kind::Switcher { grid::apps(&pids) } else { Vec::new() };
+        let apps = if buttons && matches!(placement, Placement::Center) { grid::apps(&pids) } else { Vec::new() };
         let side_w = if apps.is_empty() { 0.0 } else { SIDE_W };
         let bar_h = if buttons && self.kind == Kind::Dock && !windows.is_empty() { BAR_H } else { 0.0 };
 
@@ -669,7 +679,7 @@ impl Panel {
 
 fn screen_for(placement: Placement, mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     let point = match placement {
-        Placement::Center => NSEvent::mouseLocation(),
+        Placement::Center | Placement::CurrentApp => NSEvent::mouseLocation(),
         Placement::NearDock(r) => NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0),
     };
     let screens = NSScreen::screens(mtm);
@@ -694,7 +704,7 @@ pub fn contains(r: NSRect, p: NSPoint) -> bool {
 pub fn position(placement: Placement, size: NSSize, screen: NSRect, visible: NSRect) -> NSPoint {
     let (vx, vy, vw, vh) = (visible.origin.x, visible.origin.y, visible.size.width, visible.size.height);
     let p = match placement {
-        Placement::Center => NSPoint::new(vx + (vw - size.width) / 2.0, vy + (vh - size.height) / 2.0),
+        Placement::Center | Placement::CurrentApp => NSPoint::new(vx + (vw - size.width) / 2.0, vy + (vh - size.height) / 2.0),
         Placement::NearDock(item) => {
             let cx = item.origin.x + item.size.width / 2.0;
             let cy = item.origin.y + item.size.height / 2.0;

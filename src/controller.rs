@@ -20,7 +20,7 @@ use crate::settings::{self, Setting};
 use crate::{ax, closing, dock, focus, log, model, recency, thumbs};
 
 /// How long the pointer may be away from both the Dock icon and the preview before it hides.
-const DOCK_GRACE_TICKS: u32 = 2;
+const DOCK_GRACE_TICKS: u32 = 7;
 /// How long a window we closed (or an app we quit) stays out of the panels while it is still
 /// going away. One that is still there after this (it asked about unsaved changes) comes back.
 const CLOSING_GRACE: Duration = Duration::from_secs(5);
@@ -32,6 +32,15 @@ enum Scope {
     All,
     /// ⌥`: the windows of the app that was frontmost when it opened.
     App(Option<i32>),
+}
+
+impl Scope {
+    fn placement(self) -> Placement {
+        match self {
+            Self::All => Placement::Center,
+            Self::App(_) => Placement::CurrentApp,
+        }
+    }
 }
 
 struct Controller {
@@ -47,6 +56,8 @@ struct Controller {
     dock: Panel,
     dock_windows: Vec<WindowInfo>,
     dock_app: Option<std::path::PathBuf>,
+    folder: Option<crate::folder::Folder>,
+    candidate: Option<HoverCandidate>,
     dock_item: Option<NSRect>,
     dock_away_ticks: u32,
     /// Windows we asked to close and apps we asked to quit, and when.
@@ -58,7 +69,7 @@ struct Controller {
     /// the window list has been read after the given request (see `model::request`).
     pending_quit: Vec<(i32, u64)>,
     /// Option-Tab was pressed before the first window list existed: open as soon as it does.
-    open_when_listed: bool,
+    open_when_listed: Option<crate::hotkey::KeyEvent>,
     /// Icons and thumbnails were fetched once after the first window list.
     warmed: bool,
 }
@@ -83,13 +94,15 @@ pub fn start(mtm: MainThreadMarker) {
         dock: Panel::new(mtm, Kind::Dock),
         dock_windows: Vec::new(),
         dock_app: None,
+        folder: None,
+        candidate: None,
         dock_item: None,
         dock_away_ticks: 0,
         switcher_opens: 0,
         closed: Vec::new(),
         quitting: Vec::new(),
         pending_quit: Vec::new(),
-        open_when_listed: false,
+        open_when_listed: None,
         warmed: false,
     };
     CONTROLLER.with(|cell| *cell.borrow_mut() = Some(c));
@@ -104,7 +117,7 @@ pub fn start(mtm: MainThreadMarker) {
     // Retry every 2 s: permissions may be granted later, and the Dock may be relaunched.
     schedule(2.0, install_inputs);
     // Watch the pointer while a Dock preview is up.
-    schedule(0.15, dock_tick);
+    schedule(0.05, dock_tick);
     schedule(0.1, option_watch);
     // Safety net: the window list is refreshed when something changes, and once a minute anyway.
     schedule(60.0, || {
@@ -225,13 +238,13 @@ impl Controller {
             } else {
                 Scope::All
             };
-            self.switcher_untouched = true;
+            self.switcher_untouched = !matches!(ev, crate::hotkey::KeyEvent::ShiftGrave | crate::hotkey::KeyEvent::ShiftTab);
             // Open from memory now; `model_updated` corrects the panel if the list was stale.
             self.switcher_windows = self.switcher_list(model::snapshot());
             if model::request(true) > 0 && model::covered() == 0 {
                 log::line(format!("Option-Tab pressed {} ms after launch, before the first window list was ready; opening when it is", log::since_launch().as_millis()));
                 // Nothing to show yet: keep the key and open from `model_updated`.
-                self.open_when_listed = true;
+                self.open_when_listed = Some(ev);
                 if let Key::Down(_, code) = key {
                     self.swallowed.push(code);
                 }
@@ -269,9 +282,9 @@ impl Controller {
 
     /// Put the switcher on screen with `switcher_windows`, tile `i` selected.
     fn show_switcher(&mut self, i: usize) {
-        self.dock.hide();
+        self.dismiss_dock();
         let began = Instant::now();
-        self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+        self.switcher.show(&self.switcher_windows, self.switcher_scope.placement(), Some(i));
         self.switcher_opens += 1;
         if self.switcher_opens <= 2 {
             log::line(format!(
@@ -287,12 +300,11 @@ impl Controller {
 
     /// The first window list arrived after Option-Tab was pressed. Open now if Option is
     /// still down; if it was let go in the meantime, the press is forgotten.
-    fn open_late(&mut self) {
+    fn open_late(&mut self, ev: crate::hotkey::KeyEvent) {
         if self.machine.state != State::Idle || !self.machine.option_held {
             return;
         }
         self.switcher_windows = self.switcher_list(model::snapshot());
-        let ev = crate::hotkey::KeyEvent::Tab;
         if let Action::Highlight(i) = self.machine.on_event(ev, self.switcher_windows.len(), self.switcher.frames()) {
             self.show_switcher(i);
         }
@@ -403,7 +415,7 @@ impl Controller {
                 }
                 let i = index.min(self.switcher_windows.len() - 1);
                 self.machine.select(i);
-                self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+                self.switcher.show(&self.switcher_windows, self.switcher_scope.placement(), Some(i));
             }
             Kind::Dock => {
                 let (Some(item), false) = (self.dock_item, self.dock_windows.is_empty()) else {
@@ -478,8 +490,8 @@ impl Controller {
             }
             thumbs::refresh(snapshot.iter().map(|w| w.id).collect(), thumbnail_ready);
         }
-        if std::mem::take(&mut self.open_when_listed) {
-            self.open_late();
+        if let Some(ev) = self.open_when_listed.take() {
+            self.open_late(ev);
         }
         if self.switcher.is_visible() {
             self.refresh_switcher(snapshot.clone());
@@ -505,7 +517,7 @@ impl Controller {
         let fresh = new_ids(&self.switcher_windows, &list);
         self.switcher_windows = list;
         self.machine.select(i);
-        self.switcher.show(&self.switcher_windows, Placement::Center, Some(i));
+        self.switcher.show(&self.switcher_windows, self.switcher_scope.placement(), Some(i));
         thumbs::refresh(fresh, thumbnail_ready);
     }
 
@@ -560,63 +572,171 @@ fn thumbnail_ready(id: u32, image: &NSImage) {
 
 // ---------- Dock previews ----------
 
+struct HoverCandidate {
+    path: std::path::PathBuf,
+    since: Instant,
+    point: NSPoint,
+}
+
+impl HoverCandidate {
+    // A deliberate stop on another icon should switch previews. Crossing that icon
+    // on the way to a far tile should not, even if the crossing takes several ticks.
+    fn settled(&mut self, mouse: NSPoint, replacing: bool, now: Instant) -> bool {
+        if replacing && (mouse.x - self.point.x).hypot(mouse.y - self.point.y) > 5.0 {
+            self.since = now;
+            self.point = mouse;
+        }
+        now.duration_since(self.since) >= Duration::from_millis(if replacing { 160 } else { 85 })
+    }
+}
+
 pub fn dock_hover_changed() {
-    with(|c| c.dock_hover_changed());
+    with(|c| c.update_dock(false));
+}
+
+pub fn folder_action(tag: isize) {
+    with(|c| {
+        let (Some(folder), Some(item)) = (&mut c.folder, c.dock_item) else { return };
+        match tag {
+            0 => { folder.by_name = !folder.by_name; folder.reverse = false; }
+            1 => folder.reverse = !folder.reverse,
+            2 => folder.hidden = !folder.hidden,
+            _ => return,
+        }
+        c.dock.show_folder(folder, item);
+    });
+}
+
+pub fn dismiss_folder() {
+    with(|c| if c.folder.is_some() { c.dismiss_dock() });
 }
 
 impl Controller {
-    fn dock_hover_changed(&mut self) {
-        if self.switcher.is_visible() {
-            return;
-        }
-        let Some(hovered) = dock::hovered() else {
-            return; // Pointer left the icon: dock_tick decides when to hide.
-        };
-        if self.dock.is_visible() && self.dock_app.as_deref() == Some(hovered.app_path.as_path()) {
-            return;
-        }
-        // Open from memory now; `model_updated` corrects the preview if the list was stale.
-        let list = self.dock_list(&hovered.app_path, model::snapshot());
-        model::request(true);
-        if list.is_empty() {
-            self.dock.hide();
-            self.dock_app = None;
-            return;
-        }
-        let item = ax_to_cocoa(hovered.frame, self.mtm);
-        // Start on the top-left tile (the app's most recently used window), like the switcher's default.
-        self.dock.show(&list, Placement::NearDock(item), Some(0));
-        thumbs::refresh(list.iter().map(|w| w.id).collect(), thumbnail_ready);
-        self.dock_windows = list;
-        self.dock_app = Some(hovered.app_path);
-        self.dock_item = Some(item);
-        self.dock_away_ticks = 0;
+    fn dismiss_dock(&mut self) {
+        self.dock.hide();
+        self.folder = None;
+        self.dock_app = None;
+        self.dock_item = None;
+        self.candidate = None;
+        self.dock_windows.clear();
     }
 
-    fn dock_tick(&mut self) {
-        if !self.dock.is_visible() {
+    fn show_folder(&mut self, path: std::path::PathBuf, item: NSRect) {
+        let folder = crate::folder::Folder { path: path.clone(), ..Default::default() };
+        self.dock.show_folder(&folder, item);
+        self.folder = Some(folder);
+        std::thread::spawn(move || {
+            let entries = crate::folder::read(&path);
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                with(|c| {
+                    let (Some(folder), Some(item)) = (&mut c.folder, c.dock_item) else { return };
+                    if folder.path == path && folder.entries.is_none() {
+                        folder.entries = Some(entries);
+                        c.dock.show_folder(folder, item);
+                    }
+                });
+            });
+        });
+    }
+
+    fn update_dock(&mut self, tick: bool) {
+        if self.switcher.is_visible() || (tick && !self.dock.is_visible() && self.candidate.is_none()) {
             return;
         }
         let mouse = NSEvent::mouseLocation();
-        let near_panel = ui::contains(inflate(self.dock.frame(), 8.0), mouse);
-        let near_item = self.dock_item.is_some_and(|r| ui::contains(inflate(r, 4.0), mouse));
-        let on_same_icon = dock::hovered().is_some_and(|h| Some(h.app_path) == self.dock_app);
-        if near_panel || (near_item && on_same_icon) {
+        let visible = self.dock.is_visible();
+        if visible && self.folder.is_some() && !settings::get(Setting::FolderPop) {
+            self.dismiss_dock();
+            return;
+        }
+        // Never let a late AX selection steal a panel from under the pointer.
+        if visible && ui::contains(inflate(self.dock.frame(), 5.0), mouse) {
+            self.candidate = None;
             self.dock_away_ticks = 0;
             return;
         }
-        self.dock_away_ticks += 1;
-        if self.dock_away_ticks >= DOCK_GRACE_TICKS {
-            self.dock.hide();
-            self.dock_app = None;
-            // The pointer may already be on another icon.
-            self.dock_hover_changed();
+        // A file drag can cross several other Dock icons.
+        if NSEvent::pressedMouseButtons() != 0 {
+            self.candidate = None;
+            return;
         }
+        let hovered = dock::hovered().filter(|h| !h.folder || settings::get(Setting::FolderPop));
+        if let Some(h) = hovered {
+            let item = ax_to_cocoa(h.frame, self.mtm);
+            // AX selection can arrive before magnification updates the frame. Give
+            // it another sample, but never open on a stale selection away from the icon.
+            let inside = ui::contains(inflate(item, 8.0), mouse);
+            if inside || !tick {
+                self.dock_away_ticks = 0;
+                if visible && (self.dock_app.as_ref() == Some(&h.path)
+                    || self.folder.as_ref().is_some_and(|f| f.path == h.path)) {
+                    self.candidate = None;
+                    self.dock_item = Some(item);
+                    return;
+                }
+                // Sample the settled icon frame and ignore icons crossed briefly en route.
+                let now = Instant::now();
+                match &mut self.candidate {
+                    Some(candidate) if candidate.path == h.path => {
+                        if !inside || !candidate.settled(mouse, visible, now) { return; }
+                    }
+                    _ => {
+                        self.candidate = Some(HoverCandidate { path: h.path, since: now, point: mouse });
+                        return;
+                    }
+                }
+                self.dismiss_dock();
+                self.dock_item = Some(item);
+                if h.folder {
+                    self.show_folder(h.path, item);
+                } else {
+                    let list = self.dock_list(&h.path, model::snapshot());
+                    model::request(true);
+                    if list.is_empty() { return; }
+                    self.dock.show(&list, Placement::NearDock(item), Some(0));
+                    thumbs::refresh(list.iter().map(|w| w.id).collect(), thumbnail_ready);
+                    self.dock_windows = list;
+                    self.dock_app = Some(h.path);
+                }
+                return;
+            }
+        }
+        self.candidate = None;
+        if !visible || !tick { return; }
+        if self.dock_item.is_some_and(|item| {
+            ui::contains(item, mouse) || in_transit(item, self.dock.frame(), mouse)
+        }) {
+            self.dock_away_ticks = 0;
+        } else {
+            self.dock_away_ticks += 1;
+            if self.dock_away_ticks >= DOCK_GRACE_TICKS { self.dismiss_dock(); }
+        }
+    }
+}
+
+// A widening path from the icon centre to either far corner of the facing panel edge.
+// This also covers the gap left when the Dock shrinks during a slow diagonal move.
+fn in_transit(item: NSRect, panel: NSRect, mouse: NSPoint) -> bool {
+    let cx = item.origin.x + item.size.width / 2.0;
+    let cy = item.origin.y + item.size.height / 2.0;
+    let bridge = |distance: f64, progress: f64, offset: f64, radius: f64, start: f64, size: f64| {
+        if distance <= 0.0 || !(0.0..=distance).contains(&progress) { return false; }
+        let t = progress / distance;
+        let padding = radius * (1.0 - t) + 8.0;
+        offset >= start * t - padding && offset <= (start + size) * t + padding
+    };
+    if panel.origin.y > cy {
+        bridge(panel.origin.y - cy, mouse.y - cy, mouse.x - cx, item.size.width / 2.0, panel.origin.x - cx, panel.size.width)
+    } else {
+        let right = panel.origin.x > cx;
+        let edge = if right { panel.origin.x } else { panel.origin.x + panel.size.width };
+        let direction = if right { 1.0 } else { -1.0 };
+        bridge((edge - cx) * direction, (mouse.x - cx) * direction, mouse.y - cy, item.size.height / 2.0, panel.origin.y - cy, panel.size.height)
     }
 }
 
 fn dock_tick() {
-    with(|c| c.dock_tick());
+    with(|c| c.update_dock(true));
 }
 
 fn inflate(r: NSRect, by: f64) -> NSRect {
@@ -639,6 +759,36 @@ fn ax_to_cocoa(r: objc2_core_foundation::CGRect, mtm: MainThreadMarker) -> NSRec
 mod tests {
     use super::*;
     use crate::windows::WindowState;
+
+    #[test]
+    fn crossing_an_icon_does_not_replace_the_preview() {
+        let since = Instant::now();
+        let point = NSPoint::new(30., 20.);
+        let mut hover = HoverCandidate { path: "Finder".into(), since, point };
+        let later = |ms| since + Duration::from_millis(ms);
+        assert!(!hover.settled(point, false, later(40)));
+        assert!(hover.settled(point, false, later(90)));
+        let moving = NSPoint::new(45., 33.);
+        assert!(!hover.settled(moving, true, later(180)));
+        assert!(!hover.settled(moving, true, later(300)));
+        assert!(hover.settled(moving, true, later(350)));
+    }
+
+    #[test]
+    fn transit_covers_diagonal_moves_but_not_neighbors() {
+        let rect = |x,y,w,h| NSRect::new(NSPoint::new(x,y), NSSize::new(w,h));
+        let bottom = rect(470.,0.,60.,60.);
+        let panel = rect(100.,130.,800.,200.);
+        assert!(in_transit(bottom,panel,NSPoint::new(720.,100.)));
+        assert!(!in_transit(bottom,panel,NSPoint::new(560.,31.)));
+        assert!(!in_transit(bottom,panel,NSPoint::new(100.,90.)));
+        for (x,px,mx) in [(0.,130.,90.),(940.,670.,910.)] {
+            let item = rect(x,470.,60.,60.);
+            let panel = rect(px,100.,200.,800.);
+            assert!(in_transit(item,panel,NSPoint::new(mx,700.)));
+            assert!(!in_transit(item,panel,NSPoint::new(x+30.,580.)));
+        }
+    }
 
     fn win(id: u32) -> WindowInfo {
         WindowInfo { id, pid: 1, owner: "App".into(), title: String::new(), bounds: (0.0, 0.0, 100.0, 100.0), layer: 0, state: WindowState::Normal }

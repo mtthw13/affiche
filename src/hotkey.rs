@@ -119,7 +119,11 @@ impl SwitcherState {
                 if !self.option_held || window_count == 0 {
                     return Action::None;
                 }
-                let index = if window_count > 1 { 1 } else { 0 };
+                let index = if matches!(ev, ShiftGrave | ShiftTab) {
+                    window_count - 1
+                } else {
+                    1.min(window_count - 1)
+                };
                 self.state = State::Showing { index };
                 Action::Highlight(index)
             }
@@ -260,6 +264,13 @@ mod tests {
         let mut s = SwitcherState::new();
         assert_eq!(feed(&mut s, &[OptionDown, Tab, OptionDown], 3), Action::None);
         assert_eq!(s.state, State::Showing { index: 1 });
+    }
+
+    #[test]
+    fn reverse_opens_on_last_window() {
+        let mut s = SwitcherState::new();
+        assert_eq!(feed(&mut s, &[OptionDown, ShiftGrave], 4), Action::Highlight(3));
+        assert_eq!(s.on_event(OptionUp, 4, &grid(4, 4)), Action::Activate(3));
     }
 
     #[test]
