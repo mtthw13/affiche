@@ -22,22 +22,25 @@ A small macOS menu-bar app for switching, previewing and arranging windows.
 
 It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 
-## Illustrated demos
+## Mac mini recordings
 
-[Open the interactive gallery](https://matthewliew.dev/#affiche) to play one demo at a time or download the GIFs.
+These clips show Affiche with real TextEdit and Preview windows on a Mac mini.
+The recording build limited the switcher to sample documents and used a sample folder for Folder Pop.
+
+[Open the interactive gallery](https://matthewliew.dev/?demo=mac-mini#affiche) to play one demo at a time or download the GIFs.
 
 The compact current-app view, Folder Pop and improved Dock hover are available on the
 [preview branch](https://github.com/mtthw13/affiche/tree/codex/dock-previews).
 
 | Current app | Folder Pop |
 |---|---|
-| ![Option and backtick cycle between two Finder windows](docs/media/current-app.gif?v=geist1) | ![A Dock folder opens, sorts by name and lets you drag out a photo](docs/media/folder-pop.gif?v=geist1) |
+| ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) | ![Folder Pop sorts sample files by name and reverses the order](docs/media/folder-pop.gif?v=macmini2) |
 | **Dock previews** | **All windows** |
-| ![Move from a magnified Dock icon to the far preview and click it](docs/media/dock-previews.gif?v=geist1) | ![Option and Tab cycle through windows from three apps](docs/media/switcher.gif?v=geist1) |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) |
 
 **Window snapping**
 
-![Control, Option and Left snap a window to half width and then to 80%](docs/media/snapping.gif?v=geist1)
+![Control, Option and Left snap a window to half width and then to 80%](docs/media/snapping.gif?v=macmini2)
 
 **Privacy stance:** Affiche contains no network code: no auto-updater, crash reporter, telemetry or
 web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks. You build it yourself.
