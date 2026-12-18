@@ -238,6 +238,18 @@ impl Panel {
         content.setMaterial(NSVisualEffectMaterial::HUDWindow);
         content.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         content.setState(NSVisualEffectState::Active);
+        // Clip the WindowServer backdrop itself. A layer corner radius alone
+        // clips the controls but leaves square blur pixels around the corners.
+        let draw = block2::RcBlock::new(|bounds: NSRect| {
+            NSColor::blackColor().setFill();
+            objc2_app_kit::NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                bounds, 14., 14.,
+            ).fill();
+            objc2::runtime::Bool::YES
+        });
+        let mask = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(30., 30.), false, &draw);
+        mask.setCapInsets(objc2_foundation::NSEdgeInsets { top: 14., left: 14., bottom: 14., right: 14. });
+        content.setMaskImage(Some(&mask));
         content.setWantsLayer(true);
         if let Some(layer) = content.layer() {
             // SAFETY: standard CALayer properties.

@@ -57,6 +57,7 @@ struct Controller {
     dock_windows: Vec<WindowInfo>,
     dock_app: Option<std::path::PathBuf>,
     folder: Option<crate::folder::Folder>,
+    folders: crate::folder::Cache,
     candidate: Option<HoverCandidate>,
     dock_item: Option<NSRect>,
     dock_away_ticks: u32,
@@ -95,6 +96,7 @@ pub fn start(mtm: MainThreadMarker) {
         dock_windows: Vec::new(),
         dock_app: None,
         folder: None,
+        folders: Default::default(),
         candidate: None,
         dock_item: None,
         dock_away_ticks: 0,
@@ -621,19 +623,21 @@ impl Controller {
         self.dock_windows.clear();
     }
 
-    fn show_folder(&mut self, path: std::path::PathBuf, item: NSRect) {
-        let folder = crate::folder::Folder { path: path.clone(), ..Default::default() };
-        self.dock.show_folder(&folder, item);
-        self.folder = Some(folder);
+    // Start reading during the hover delay, before constructing any views.
+    fn prefetch_folder(&mut self, path: std::path::PathBuf) {
+        if !self.folders.begin(&path) { return; }
         std::thread::spawn(move || {
-            let entries = crate::folder::read(&path);
+            let entries = std::sync::Arc::new(crate::folder::read(&path));
             dispatch2::DispatchQueue::main().exec_async(move || {
                 with(|c| {
+                    c.folders.finish(path.clone(), entries.clone());
                     let (Some(folder), Some(item)) = (&mut c.folder, c.dock_item) else { return };
-                    if folder.path == path && folder.entries.is_none() {
-                        folder.entries = Some(entries);
-                        c.dock.show_folder(folder, item);
-                    }
+                    if folder.path != path { return; }
+                    // Leave the scroll position and any file drag alone on a cache hit.
+                    if let (Some(Ok(old)), Ok(new)) = (folder.entries.as_deref(), entries.as_ref())
+                        && old == new { return; }
+                    folder.entries = Some(entries);
+                    c.dock.show_folder(folder, item);
                 });
             });
         });
@@ -679,8 +683,14 @@ impl Controller {
                 match &mut self.candidate {
                     Some(candidate) if candidate.path == h.path => {
                         if !inside || !candidate.settled(mouse, visible, now) { return; }
+                        // Only show a loading state for genuinely slow volumes.
+                        if h.folder && self.folders.get(&h.path).is_none()
+                            && now.duration_since(candidate.since) < Duration::from_millis(300) {
+                            return;
+                        }
                     }
                     _ => {
+                        if h.folder { self.prefetch_folder(h.path.clone()); }
                         self.candidate = Some(HoverCandidate { path: h.path, since: now, point: mouse });
                         return;
                     }
@@ -688,7 +698,13 @@ impl Controller {
                 self.dismiss_dock();
                 self.dock_item = Some(item);
                 if h.folder {
-                    self.show_folder(h.path, item);
+                    let folder = crate::folder::Folder {
+                        entries: self.folders.get(&h.path),
+                        path: h.path,
+                        ..Default::default()
+                    };
+                    self.dock.show_folder(&folder, item);
+                    self.folder = Some(folder);
                 } else {
                     let list = self.dock_list(&h.path, model::snapshot());
                     model::request(true);

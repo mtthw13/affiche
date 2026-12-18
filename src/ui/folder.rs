@@ -72,9 +72,11 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-impl Panel {
+struct Rows(MainThreadMarker);
+
+impl Rows {
     fn folder_label(&self, parent: &NSView, title: &str, frame: NSRect, size: f64, bold: bool) {
-        let label = NSTextField::labelWithString(&NSString::from_str(title), self.mtm);
+        let label = NSTextField::labelWithString(&NSString::from_str(title), self.0);
         let font = if bold {
             NSFont::boldSystemFontOfSize(size)
         } else {
@@ -95,7 +97,7 @@ impl Panel {
         };
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let frame = rect(10., y, 306., 42.);
-        let this = FileButton::alloc(self.mtm).set_ivars(File {
+        let this = FileButton::alloc(self.0).set_ivars(File {
             url,
             down: Cell::new(None),
         });
@@ -117,7 +119,7 @@ impl Panel {
         if let Some(image) =
             NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None)
         {
-            let icon = NSImageView::imageViewWithImage(&image, self.mtm);
+            let icon = NSImageView::imageViewWithImage(&image, self.0);
             icon.setFrame(rect(20., y + 9., 24., 24.));
             icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             if directory {
@@ -129,7 +131,9 @@ impl Panel {
         self.folder_label(parent, detail, rect(54., y + 4., 248., 15.), 11., false);
         parent.addSubview(&button);
     }
+}
 
+impl Panel {
     pub fn show_folder(&mut self, folder: &crate::folder::Folder, item: NSRect) {
         self.clear();
         let placement = Placement::NearDock(item);
@@ -142,7 +146,7 @@ impl Panel {
         let body = doc_h.min(380.).min(screen.visibleFrame().size.height * 0.65);
         let size = NSSize::new(332., body + 82.);
         let origin = position(placement, size, screen.frame(), screen.visibleFrame());
-        self.panel.setFrame_display(NSRect::new(origin, size), true);
+        self.panel.setFrame_display(NSRect::new(origin, size), false);
         self.content.setFrame(NSRect::new(NSPoint::default(), size));
         self.scroll.setFrame(rect(0., 0., 332., body));
         self.grid.setFrame(rect(0., 0., 316., doc_h));
@@ -165,17 +169,22 @@ impl Panel {
             "Open in Finder ↗".into()
         };
         let header = NSView::initWithFrame(NSView::alloc(self.mtm), rect(0., body + 32., 332., 42.));
-        self.file_row(&header, &folder.path, true, 0., &detail);
+        Rows(self.mtm).file_row(&header, &folder.path, true, 0., &detail);
         self.content.addSubview(&header);
         self.extras.push(header);
         if count == 0 {
-            let message = match &folder.entries {
+            let message = match folder.entries.as_deref() {
                 None => "Loading…",
                 Some(Err(_)) => "Can’t read this folder. Check file access.",
                 _ => "No visible items",
             };
-            self.folder_label(&self.grid, message, rect(20., 20., 288., 20.), 13., false);
+            Rows(self.mtm).folder_label(&self.grid, message, rect(20., 20., 288., 20.), 13., false);
         }
+        // Keep an extra screen of rows ready for immediate scrolling. Build
+        // the rest after the first frame, only if this specific list is still attached.
+        let list = NSView::initWithFrame(NSView::alloc(self.mtm), self.grid.bounds());
+        self.grid.addSubview(&list);
+        let mut deferred = Vec::new();
         for (i, row) in rows.iter().take(100).enumerate() {
             let kind = if row.directory {
                 "Folder".into()
@@ -192,15 +201,25 @@ impl Panel {
                 Some(m @ 60..1440) => format!("{kind} · {} h ago", m / 60),
                 Some(m) => format!("{kind} · {} d ago", m / 1440),
             };
-            self.file_row(
-                &self.grid,
-                &row.path,
-                row.directory,
-                doc_h - 46. * (i + 1) as f64,
-                &detail,
-            );
+            let y = doc_h - 46. * (i + 1) as f64;
+            if i < 18 {
+                Rows(self.mtm).file_row(&list, &row.path, row.directory, y, &detail);
+            } else {
+                deferred.push((row.path.clone(), row.directory, y, detail));
+            }
         }
         self.grid.scrollRectToVisible(rect(0., doc_h - body, 310., body));
         self.panel.orderFrontRegardless();
+        if !deferred.is_empty() {
+            let mtm = self.mtm;
+            let fill = block2::RcBlock::new(move |_timer| {
+                if list.window().is_none() { return; }
+                for (path, directory, y, detail) in &deferred {
+                    Rows(mtm).file_row(&list, path, *directory, *y, detail);
+                }
+            });
+            // SAFETY: non-repeating timer, installed on the main run loop only.
+            unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.016, false, &fill) };
+        }
     }
 }
