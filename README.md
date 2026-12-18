@@ -12,7 +12,8 @@ A small macOS menu-bar app for switching, previewing and arranging windows.
 - **Tidy Folder:** turn it on in Settings, then hover over a Dock folder. Sort by name or date,
   reverse the order, show hidden items, open a file or drag it into another app. The list
   shows the first 100 items in the chosen order. Click the folder name to open it in Finder.
-  macOS may ask for permission to read protected folders such as Downloads.
+  If macOS blocks a folder, click **Allow access…** and select it, then hover again.
+  If access is still blocked, use **Files & Folders…** to enable the folder for Affiche.
 - **Closing and quitting:** the selected tile has a × to close that window. The switcher lists its
   apps on the right, in order of use, each with a window count and a quit button; clicking an app
   selects its most recent window. While switching, W closes the selected window and Q quits its
@@ -39,7 +40,7 @@ The recording build limited the switcher to sample documents and used a sample f
 |---|---|
 | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) | ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) |
 | **Dock previews** | **Tidy Folder** |
-| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=macmini2) |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=trip-plans3) |
 
 **Window snapping**
 

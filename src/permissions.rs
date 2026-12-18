@@ -47,3 +47,29 @@ pub fn request() {
         let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
     }
 }
+
+/// macOS may suppress subsequent prompts after a Files & Folders denial.
+pub fn open_folder_settings() {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+        .spawn();
+}
+
+/// Let the user explicitly select the affected directory. Never request full disk access.
+pub fn choose_folder(mtm: objc2::MainThreadMarker, path: &std::path::Path) -> bool {
+    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+    let Some(url) = NSURL::from_path(path, true, None) else { return false };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanCreateDirectories(false);
+    panel.setDirectoryURL(Some(&url));
+    panel.setPrompt(Some(&NSString::from_str("Allow Access")));
+    panel.setMessage(Some(&NSString::from_str(
+        "Select this folder for Tidy Folder, then hover over its Dock icon again."
+    )));
+    NSApplication::sharedApplication(mtm).activate();
+    panel.runModal() == NSModalResponseOK && panel.URL().and_then(|u| u.to_file_path()).as_deref() == Some(path)
+}

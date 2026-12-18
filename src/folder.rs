@@ -14,6 +14,9 @@ pub struct Cache {
 
 impl Cache {
     pub fn begin(&mut self, path: &Path) -> bool {
+        // Keep successful rows warm, but never replay an old denial on a new hover.
+        self.recent
+            .retain(|(p, result)| p != path || result.is_ok());
         self.pending.insert(path.to_owned())
     }
 
@@ -51,6 +54,10 @@ pub struct Folder {
 }
 
 impl Folder {
+    pub fn needs_access(&self) -> bool {
+        matches!(self.entries.as_deref(), Some(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
     pub fn visible(&self) -> Vec<&Entry> {
         let Some(Ok(entries)) = self.entries.as_deref() else {
             return vec![];
@@ -113,11 +120,28 @@ mod tests {
             path.into(),
             Arc::new(Err(std::io::ErrorKind::PermissionDenied.into())),
         );
-        assert!(cache.get(path).unwrap().is_err());
+        let denied = Folder {
+            entries: cache.get(path),
+            ..Default::default()
+        };
+        assert!(denied.needs_access());
+        assert!(cache.begin(path));
+        assert!(cache.get(path).is_none());
+        cache.finish(path.into(), rows.clone());
+        assert!(cache.get(path).unwrap().is_ok());
         for i in 0..4 {
             cache.finish(i.to_string().into(), rows.clone());
         }
         assert!(cache.get(path).is_none());
+    }
+
+    #[test]
+    fn missing_folder_does_not_prompt_for_access() {
+        let folder = Folder {
+            entries: Some(Arc::new(Err(std::io::ErrorKind::NotFound.into()))),
+            ..Default::default()
+        };
+        assert!(!folder.needs_access());
     }
 
     #[test]

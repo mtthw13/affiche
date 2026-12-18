@@ -154,7 +154,12 @@ impl Panel {
         let order = if folder.by_name ^ folder.reverse { "↑" } else { "↓" };
         let hidden = if folder.hidden { "Hide hidden" } else { "Show hidden" };
         let mut x = 12.;
-        for (tag, title) in [sort, order, hidden].iter().enumerate() {
+        let controls = if folder.needs_access() {
+            [(3, "Allow access…"), (4, "Files & Folders…"), (5, "Retry")]
+        } else {
+            [(0, sort), (1, order), (2, hidden)]
+        };
+        for (tag, title) in controls {
             let b = self.text_button(title, sel!(folderClicked:), tag);
             b.setFrameOrigin(NSPoint::new(x, body + 4.));
             x += b.frame().size.width + 7.;
@@ -175,7 +180,9 @@ impl Panel {
         if count == 0 {
             let message = match folder.entries.as_deref() {
                 None => "Loading…",
-                Some(Err(_)) => "Can’t read this folder. Check file access.",
+                Some(Err(_)) if folder.needs_access() => "Allow Affiche to show files in this folder.",
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => "This folder is no longer available.",
+                Some(Err(_)) => "Can’t read this folder. Try again in Finder.",
                 _ => "No visible items",
             };
             Rows(self.mtm).folder_label(&self.grid, message, rect(20., 20., 288., 20.), 13., false);

@@ -597,6 +597,27 @@ pub fn dock_hover_changed() {
 }
 
 pub fn folder_action(tag: isize) {
+    if (3..=5).contains(&tag) {
+        let Some(Some((path, mtm))) = with(|c| {
+            let folder = c.folder.as_mut().filter(|f| f.needs_access())?;
+            let path = folder.path.clone();
+            if tag == 5 {
+                folder.entries = None;
+                c.dock.show_folder(folder, c.dock_item?);
+                c.prefetch_folder(path);
+                return None;
+            }
+            c.dismiss_dock();
+            Some((path, c.mtm))
+        }) else { return };
+        // Never open a system dialog while borrowing the controller or just passing an icon.
+        if tag == 4 {
+            crate::permissions::open_folder_settings();
+        } else if crate::permissions::choose_folder(mtm, &path) {
+            with(|c| c.prefetch_folder(path));
+        }
+        return;
+    }
     with(|c| {
         let (Some(folder), Some(item)) = (&mut c.folder, c.dock_item) else { return };
         match tag {
