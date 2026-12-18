@@ -28,19 +28,19 @@ A small macOS menu-bar app for switching, previewing and arranging windows.
 
 It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 
-## Demo
+## Illustrated demos
 
-| Option-Tab switcher | Dock previews |
-|---|---|
-| ![Holding Option and pressing Tab steps through window thumbnails, then switches on release](docs/media/switcher.gif) | ![Resting the pointer on a Dock icon shows that app's four windows; clicking one focuses it](docs/media/dock-previews.gif) |
+[Open the interactive gallery](https://matthewliew.dev/#affiche) to play one demo at a time or download the GIFs.
 
-| Current app only | Folder Pop |
+| Current app | Folder Pop |
 |---|---|
-| ![Option and backtick cycle between two Finder windows](docs/media/current-app.gif) | ![Hover over Projects, sort its files by name and reveal hidden items](docs/media/folder-pop.gif) |
+| ![Option and backtick cycle between two Finder windows](docs/media/current-app.gif?v=geist1) | ![A Dock folder opens, sorts by name and lets you drag out a photo](docs/media/folder-pop.gif?v=geist1) |
+| **Dock previews** | **All windows** |
+| ![Move from a magnified Dock icon to the far preview and click it](docs/media/dock-previews.gif?v=geist1) | ![Option and Tab cycle through windows from three apps](docs/media/switcher.gif?v=geist1) |
 
 **Window snapping**
 
-![Two windows snapped side by side, then one widened to 80% of the screen](docs/media/snapping.gif)
+![Control, Option and Left snap a window to half width and then to 80%](docs/media/snapping.gif?v=geist1)
 
 **Privacy stance:** Affiche contains no network code: no auto-updater, crash reporter, telemetry or
 web lookups. Every dependency is an `objc2-*` binding to Apple's own frameworks. You build it yourself.
