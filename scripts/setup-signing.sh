@@ -31,9 +31,11 @@ basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 CNF
-openssl req -x509 -newkey rsa:2048 -nodes -days 7300 \
+# Use macOS LibreSSL so the PKCS#12 file is compatible with security import,
+# even when Homebrew OpenSSL comes first on PATH.
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 7300 \
   -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -config "$TMP/cert.cnf" 2>/dev/null
-openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" \
+/usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" \
   -out "$TMP/id.p12" -passout pass:affiche -name "$NAME" 2>/dev/null
 
 [ -f "$KC" ] || security create-keychain -p "$KC_PASS" "$KC"
