@@ -25,18 +25,18 @@ It replaces AltTab and DockDoor, and the parts of Rectangle listed above.
 ## Mac mini recordings
 
 These clips show Affiche with real TextEdit and Preview windows on a Mac mini.
-The recording build limited the switcher to sample documents and used a sample folder for Folder Pop.
+The recording build limited the switcher to sample documents and used a sample folder for Tidy Folder.
 
 [Open the interactive gallery](https://matthewliew.dev/?demo=mac-mini#affiche) to play one demo at a time or download the GIFs.
 
-The compact current-app view, Folder Pop and improved Dock hover are available on the
+The compact current-app view, Tidy Folder and improved Dock hover are available on the
 [preview branch](https://github.com/mtthw13/affiche/tree/codex/dock-previews).
 
 | All windows | Current app |
 |---|---|
 | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) | ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) |
-| **Dock previews** | **Folder Pop** |
-| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Folder Pop sorts sample files by name and reverses the order](docs/media/folder-pop.gif?v=macmini2) |
+| **Dock previews** | **Tidy Folder** |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=macmini2) |
 
 **Window snapping**
 
