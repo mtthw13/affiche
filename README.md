@@ -40,7 +40,7 @@ The recording build limited the switcher to sample documents and used a sample f
 |---|---|
 | ![Option and Tab cycle through four windows in TextEdit and Preview](docs/media/switcher.gif?v=macmini2) | ![Option and backtick cycle between two TextEdit documents](docs/media/current-app.gif?v=macmini2) |
 | **Dock previews** | **Tidy Folder** |
-| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=trip-plans3) |
+| ![Select another Preview window from its Dock thumbnails](docs/media/dock-previews.gif?v=macmini2) | ![Tidy Folder sorts sample files by name and reverses the order](docs/media/tidy-folder.gif?v=18e9820d82ec) |
 
 **Window snapping**
 
