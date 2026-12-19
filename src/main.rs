@@ -27,6 +27,11 @@ mod ui;
 mod windows;
 
 fn main() {
+    #[cfg(feature = "demo")]
+    if std::env::args().nth(1).as_deref() == Some("--record-tidy-folder") {
+        ui::record::run();
+        return;
+    }
     if std::env::args().any(|a| a == "--list-windows") {
         print_windows();
         return;

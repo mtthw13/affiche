@@ -4,6 +4,9 @@ version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
+[features]
+demo = []
+
 [dependencies]
 # Every dependency is a binding to Apple's own frameworks (plus Apple's block/dispatch runtimes).
 block2 = "0.6"

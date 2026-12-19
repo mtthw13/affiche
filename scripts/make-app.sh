@@ -48,3 +48,11 @@ pkill -x Affiche 2>/dev/null || true
 rm -rf "/Applications/Affiche.app"
 cp -R "$APP" "/Applications/"
 echo "Installed: /Applications/Affiche.app (version $VERSION, build $BUILD)"
+
+# Only configured release checkouts have a publisher. Keep this after the successful copy.
+if git config --local --get affiche.publisher >/dev/null 2>&1; then
+  codesign --verify --strict /Applications/Affiche.app
+  cmp "$APP/Contents/MacOS/Affiche" /Applications/Affiche.app/Contents/MacOS/Affiche
+  open /Applications/Affiche.app
+  ./scripts/post-deploy.sh "$(git rev-parse HEAD)"
+fi

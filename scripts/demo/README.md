@@ -1,0 +1,7 @@
+## Tidy Folder release media
+
+The Mac mini runs `scripts/post-deploy.sh` after the app copy passes signature and binary checks. The hook is dormant in ordinary clones. Only the release checkout sets `git config --local affiche.publisher /absolute/path/to/publisher`. The executable receives the deployed Git revision and a directory containing the verified GIF, poster and MP4 tour. Keep deployment credentials and machine addresses outside Git.
+
+The release machine needs an active macOS desktop, Rust, Swift, ffmpeg, Node and the portfolio’s sharp installation. In the checkout’s Git directory, `affiche-release/assets` holds the approved backdrop.png, switcher.mp4, current-app.mp4, dock-previews.mp4, snapping.mp4 and their SHA-256 checksums in shasum format. The recorder creates seven sample entries in a new directory and captures only the app’s own panel. It checks the inputs, dimensions, sort transitions and frame counts. Review new inputs and update checksums before changing the recording layout.
+
+The publisher runs `scripts/demo/publish-readme.sh "$media"` for both GitHub branches and `python3 scripts/demo/update.py "$site" "$media"` for each portfolio checkout. The latter updates the versioned media paths, still image and full tour. Run `scripts/post-deploy.sh` to retry at the same revision. Repeated publication reuses the checked output. Other features keep their approved clips.

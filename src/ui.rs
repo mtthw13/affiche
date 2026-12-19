@@ -7,6 +7,8 @@
 //! right, each with a quit button; the Dock preview has a Quit button above its tiles.
 
 mod folder;
+#[cfg(feature = "demo")]
+pub mod record;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
