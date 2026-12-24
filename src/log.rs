@@ -75,24 +75,6 @@ fn timestamp(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_timestamps() {
-        assert_eq!(timestamp(0), "1970-01-01 00:00:00Z");
-        assert_eq!(timestamp(951_782_400), "2000-02-29 00:00:00Z");
-        assert_eq!(timestamp(1_795_526_462), "2026-11-24 13:21:02Z");
-    }
-
-    #[test]
-    fn guard_survives_a_panic() {
-        assert_eq!(guard("test", || 7), Some(7));
-        assert_eq!(guard("test", || -> i32 { panic!("boom") }), None);
-    }
-}
-
 /// Watch for the main thread being blocked: every half second, time how long a no-op job
 /// takes to run there. A blocked main thread is what makes the switcher stick on screen.
 pub fn watch_main_thread() {
@@ -113,4 +95,22 @@ pub fn watch_main_thread() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_timestamps() {
+        assert_eq!(timestamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(timestamp(951_782_400), "2000-02-29 00:00:00Z");
+        assert_eq!(timestamp(1_795_526_462), "2026-11-24 13:21:02Z");
+    }
+
+    #[test]
+    fn guard_survives_a_panic() {
+        assert_eq!(guard("test", || 7), Some(7));
+        assert_eq!(guard("test", || -> i32 { panic!("boom") }), None);
+    }
 }
