@@ -167,21 +167,20 @@ pub fn start(mtm: MainThreadMarker) {
     std::mem::forget(monitor);
 }
 
-/// The snap zone under the pointer, with the usable area of that screen. Edges shared with
-/// another screen don't count: the pointer is only passing through.
 fn zone_under_pointer(mtm: MainThreadMarker) -> Option<(Layout, Rect)> {
     let mouse = NSEvent::mouseLocation();
-    let (x, y) = (mouse.x, primary_height(mtm) - mouse.y);
-    let all = screens(mtm);
+    zone_at(mouse.x, primary_height(mtm) - mouse.y, &screens(mtm))
+}
+
+/// Each side of a shared vertical edge belongs to the display under the pointer.
+/// Keep shared top edges clear for dragging to a display above.
+fn zone_at(x: f64, y: f64, all: &[Screen]) -> Option<(Layout, Rect)> {
     let screen = all.iter().find(|s| s.full.contains(x, y))?;
     let zone = layout::edge_zone(x, y, screen.full)?;
-    let reach = layout::EDGE * 2.0;
-    let (bx, by) = match zone {
-        Layout::LeftHalf | Layout::LeftWide => (x - reach, y),
-        Layout::RightHalf | Layout::RightWide => (x + reach, y),
-        Layout::Maximize => (x, y - reach),
-    };
-    (!all.iter().any(|s| s.full.contains(bx, by))).then_some((zone, screen.visible))
+    if zone == Layout::Maximize && all.iter().any(|s| s.full.contains(x, screen.full.y - 1.0)) {
+        return None;
+    }
+    Some((zone, screen.visible))
 }
 
 fn dragged(mtm: MainThreadMarker) {
@@ -197,7 +196,7 @@ fn dragged(mtm: MainThreadMarker) {
             }
             return;
         };
-        if d.pending.is_some_and(|(z, _)| z == zone) {
+        if d.pending == Some((zone, visible)) {
             return;
         }
         // Only now, at an edge, ask what the focused window is doing.
@@ -216,7 +215,7 @@ fn dragged(mtm: MainThreadMarker) {
     });
 }
 
-fn drag_ended(_mtm: MainThreadMarker) {
+fn drag_ended(mtm: MainThreadMarker) {
     let pending = DRAG.with(|d| {
         let mut d = d.borrow_mut();
         d.started = false;
@@ -226,6 +225,7 @@ fn drag_ended(_mtm: MainThreadMarker) {
         pending
     });
     if let Some((zone, visible)) = pending
+        && zone_under_pointer(mtm) == pending
         && let Some((_, win)) = focused()
     {
         place(&win, layout::frame(zone, visible));
@@ -284,4 +284,32 @@ fn make_footprint(mtm: MainThreadMarker) -> Retained<NSPanel> {
     }
     panel.setContentView(Some(&view));
     panel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_edge_selects_the_half_under_the_pointer() {
+        let left = Rect { x: -1440.0, y: 0.0, w: 1440.0, h: 900.0 };
+        let right = Rect { x: 0.0, y: -100.0, w: 1920.0, h: 1080.0 };
+        let usable = Rect { y: 25.0, h: 875.0, ..left };
+        let displays = [
+            Screen { full: right, visible: right },
+            Screen { full: left, visible: usable },
+        ];
+        assert_eq!(zone_at(-1.0, 300.0, &displays), Some((Layout::RightHalf, usable)));
+        assert_eq!(zone_at(0.0, 300.0, &displays), Some((Layout::LeftHalf, right)));
+        assert_eq!(zone_at(20.0, 300.0, &displays), None);
+    }
+
+    #[test]
+    fn dragging_to_a_display_above_does_not_maximize() {
+        let bottom = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
+        let top = Rect { y: -900.0, ..bottom };
+        let displays = [bottom, top].map(|full| Screen { full, visible: full });
+        assert_eq!(zone_at(500.0, 1.0, &displays), None);
+        assert_eq!(zone_at(500.0, -899.0, &displays), Some((Layout::Maximize, top)));
+    }
 }

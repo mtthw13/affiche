@@ -4,7 +4,7 @@ What changed in each version of Affiche, newest first. Versions before 0.4.0 wer
 
 ## Unreleased
 
-Nothing yet.
+- Dragging a window to the edge between two monitors now snaps it to the half under the pointer.
 
 ## 0.4.0 — 2026-11-24
 
